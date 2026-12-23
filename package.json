@@ -1,0 +1,11 @@
+{
+  "name": "krikbuzz-live",
+  "private": true,
+  "workspaces": ["frontend", "backend"],
+  "scripts": {
+    "dev": "concurrently -n server,client -c blue,cyan \"npm run dev --workspace backend\" \"npm run dev --workspace frontend\"",
+    "build": "npm run build --workspace frontend",
+    "test": "npm run test --workspace backend"
+  },
+  "devDependencies": { "concurrently": "^9.1.2" }
+}
