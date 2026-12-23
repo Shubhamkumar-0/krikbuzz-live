@@ -2,15 +2,20 @@ import jwt from "jsonwebtoken";
 import User from "../models/User.js";
 
 export async function authRequired(req, res, next) {
+  const token = req.headers.authorization?.replace(/^Bearer\s+/i, "");
+  if (!token) return res.status(401).json({ message: "Authentication required" });
+  let payload;
   try {
-    const token = req.headers.authorization?.replace(/^Bearer\s+/i, "");
-    if (!token) return res.status(401).json({ message: "Authentication required" });
-    const payload = jwt.verify(token, process.env.JWT_SECRET || "dev-secret");
+    payload = jwt.verify(token, process.env.JWT_SECRET || "dev-secret");
+  } catch {
+    return res.status(401).json({ message: "Invalid or expired token" });
+  }
+  try {
     req.user = await User.findById(payload.id).select("-password");
     if (!req.user) return res.status(401).json({ message: "Invalid session" });
     next();
-  } catch {
-    res.status(401).json({ message: "Invalid or expired token" });
+  } catch (error) {
+    next(error);
   }
 }
 

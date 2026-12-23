@@ -1,37 +1,80 @@
-const safeFallback = (ball) => {
-  if (ball.wicket) return "The batting side loses a wicket.";
-  if (ball.extraType !== "none") return `${ball.extraType} conceded.`;
-  if (ball.runs === 6) return "That is sent all the way for six!";
-  if (ball.runs === 4) return "A well-timed boundary.";
-  if (ball.runs === 0) return "No run from that delivery.";
-  return `${ball.runs} run${ball.runs === 1 ? "" : "s"} from the ball.`;
-};
+function providerConfig() {
+  const provider = process.env.AI_PROVIDER === "openrouter" ? "openrouter" : "groq";
+  return {
+    endpoint: provider === "openrouter"
+      ? "https://openrouter.ai/api/v1/chat/completions"
+      : "https://api.groq.com/openai/v1/chat/completions",
+    model: process.env.AI_MODEL || "llama-3.1-8b-instant"
+  };
+}
+
+function factualCommentaryChoices(ball) {
+  const runs = Number(ball.runs || 0) + Number(ball.extras || 0);
+  const summary = `${runs} run${runs === 1 ? "" : "s"}`;
+  const wicket = ball.wicket ? " and a wicket" : "";
+  const legality = ball.legal === false ? `; ${ball.extraType || "extra"} delivery` : "";
+  return [
+    `${summary}${wicket} from the delivery${legality}.`,
+    `This delivery adds ${summary}${wicket}${legality}.`
+  ];
+}
 
 export async function generateBallCommentary(ball) {
   const key = process.env.AI_API_KEY;
-  if (!key) return safeFallback(ball);
+  const choices = factualCommentaryChoices(ball);
+  const fallback = choices[0];
+  if (!key) return fallback;
   try {
-    const endpoint = process.env.AI_PROVIDER === "openrouter"
-      ? "https://openrouter.ai/api/v1/chat/completions"
-      : "https://api.groq.com/openai/v1/chat/completions";
+    const { endpoint, model } = providerConfig();
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "Authorization": `Bearer ${key}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: process.env.AI_MODEL || "llama-3.1-8b-instant",
+        model,
         messages: [
-          { role: "system", content: "Write one factual cricket commentary line using only supplied ball facts. Never invent scores or player names." },
-          { role: "user", content: JSON.stringify(ball) }
+          { role: "system", content: "Choose exactly one supplied factual commentary line. Do not add information or alter the wording. Return only that line." },
+          { role: "user", content: JSON.stringify({ ball, allowedLines: choices }) }
         ],
-        temperature: 0.7,
+        temperature: 0,
         max_tokens: 60
-      })
+      }),
+      signal: AbortSignal.timeout(4000)
     });
-    if (!response.ok) return safeFallback(ball);
+    if (!response.ok) return fallback;
     const data = await response.json();
-    return data.choices?.[0]?.message?.content?.trim() || safeFallback(ball);
+    const commentary = data.choices?.[0]?.message?.content?.trim();
+    return choices.includes(commentary) ? commentary : fallback;
   } catch {
-    return safeFallback(ball);
+    return fallback;
+  }
+}
+
+export async function generateGroundedAnswer(question, storedAnswer) {
+  const key = process.env.AI_API_KEY;
+  if (!key) return storedAnswer;
+  const allowedAnswers = [storedAnswer, `The stored match data shows: ${storedAnswer}`];
+  try {
+    const { endpoint, model } = providerConfig();
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${key}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: "Answer only by selecting one supplied answer. Do not add, infer, or change any statistic. If neither answer works, return the first answer exactly." },
+          { role: "user", content: JSON.stringify({ question, allowedAnswers }) }
+        ],
+        temperature: 0,
+        max_tokens: 80
+      }),
+      signal: AbortSignal.timeout(4000)
+    });
+    if (!response.ok) return storedAnswer;
+    const data = await response.json();
+    const answer = data.choices?.[0]?.message?.content?.trim();
+    return allowedAnswers.includes(answer) ? answer : storedAnswer;
+  } catch {
+    return storedAnswer;
   }
 }
 
@@ -40,24 +83,24 @@ export async function moderateText(text) {
   if (blockedWords.test(text)) return { approved: false, reason: "Message violates chat guidelines" };
   const key = process.env.AI_API_KEY;
   if (!key) return { approved: true };
-  try {
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: process.env.AI_MODEL || "llama-3.1-8b-instant",
-        messages: [
-          { role: "system", content: 'Return only JSON: {"approved":true|false,"reason":"..."}. Detect harassment or abusive content.' },
-          { role: "user", content: text }
-        ],
-        temperature: 0,
-        max_tokens: 50
-      })
-    });
-    if (!response.ok) return { approved: true };
-    const data = await response.json();
-    return JSON.parse(data.choices?.[0]?.message?.content || '{"approved":true}');
-  } catch {
-    return { approved: true };
-  }
+  const { endpoint, model } = providerConfig();
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Authorization": `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model,
+      messages: [
+        { role: "system", content: 'Moderate fan chat. Return only JSON: {"approved":true|false,"reason":"..."}. Reject abusive or harassing content.' },
+        { role: "user", content: text }
+      ],
+      temperature: 0,
+      max_tokens: 50
+    }),
+    signal: AbortSignal.timeout(4000)
+  });
+  if (!response.ok) throw new Error(`AI moderation provider returned HTTP ${response.status}`);
+  const data = await response.json();
+  const result = JSON.parse(data.choices?.[0]?.message?.content || "");
+  if (typeof result.approved !== "boolean") throw new Error("AI moderation provider returned an invalid response");
+  return { approved: result.approved, reason: result.reason };
 }

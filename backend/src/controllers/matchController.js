@@ -4,7 +4,7 @@ import Prediction from "../models/Prediction.js";
 import ChatMessage from "../models/ChatMessage.js";
 import User from "../models/User.js";
 import { calculateScore } from "../utils/scoring.js";
-import { generateBallCommentary, moderateText } from "../services/ai.js";
+import { generateBallCommentary, generateGroundedAnswer, moderateText } from "../services/ai.js";
 
 export async function listMatches(req, res) {
   res.json(await Match.find().sort({ createdAt: -1 }));
@@ -20,15 +20,23 @@ export async function getMatch(req, res) {
 
 export async function getBalls(req, res) {
   const since = Number(req.query.since || 0);
+  if (!Number.isSafeInteger(since) || since < 0) return res.status(400).json({ message: "since must be a non-negative sequence number" });
   const balls = await Ball.find({ matchId: req.params.id, seq: { $gt: since } }).sort({ seq: 1 }).limit(1000);
   res.json({ balls });
 }
 
 export async function predict(req, res) {
-  const { innings, over, bucket } = req.body;
+  const { innings, over, bucket } = req.body || {};
   if (!["0-5", "6-10", "11+"].includes(bucket)) return res.status(400).json({ message: "Invalid bucket" });
+  if (!Number.isSafeInteger(innings) || innings < 1 || !Number.isSafeInteger(over) || over < 1) {
+    return res.status(400).json({ message: "Innings and over must be positive integers" });
+  }
   const match = await Match.findOne({ matchId: req.params.id });
   if (!match) return res.status(404).json({ message: "Match not found" });
+  if (innings !== match.currentInnings) return res.status(400).json({ message: "Predictions are only available for the current innings" });
+  const legalBalls = await Ball.countDocuments({ matchId: match.matchId, innings, legal: true });
+  const currentOver = Math.floor(legalBalls / 6) + 1;
+  if (over !== currentOver) return res.status(423).json({ message: "Predictions are only open for the upcoming over" });
   const ballCount = await Ball.countDocuments({ matchId: match.matchId, innings, over });
   if (ballCount > 0) return res.status(423).json({ message: "Predictions are locked for this over" });
   try {
@@ -54,15 +62,22 @@ export async function leaderboard(req, res) {
 
 const chatWindows = new Map();
 export async function postChat(req, res) {
-  const text = String(req.body.text || "").trim();
+  const text = String(req.body?.text || "").trim();
   if (!text || text.length > 500) return res.status(400).json({ message: "Message must be 1–500 characters" });
+  const match = await Match.exists({ matchId: req.params.id });
+  if (!match) return res.status(404).json({ message: "Match not found" });
   const now = Date.now();
   const key = req.user._id.toString();
   const timestamps = (chatWindows.get(key) || []).filter(time => now - time < 10_000);
   if (timestamps.length >= 5) return res.status(429).json({ message: "Please wait before sending another message" });
   timestamps.push(now);
   chatWindows.set(key, timestamps);
-  const moderation = await moderateText(text);
+  let moderation;
+  try {
+    moderation = await moderateText(text);
+  } catch {
+    return res.status(503).json({ message: "Chat moderation is temporarily unavailable. Please try again." });
+  }
   if (!moderation.approved) return res.status(422).json({ message: moderation.reason || "Message rejected" });
   const message = await ChatMessage.create({ userId: req.user._id, matchId: req.params.id, text });
   await message.populate("userId", "name");
@@ -76,21 +91,45 @@ export async function postChat(req, res) {
 }
 
 export async function askMatch(req, res) {
-  const question = String(req.body.question || "").trim();
+  const question = String(req.body?.question || "").trim();
   if (!question) return res.status(400).json({ message: "Question is required" });
   const match = await Match.findOne({ matchId: req.params.id });
   if (!match) return res.status(404).json({ message: "Match not found" });
-  const balls = await Ball.find({ matchId: req.params.id, innings: match.currentInnings });
+  const balls = await Ball.find({ matchId: req.params.id, innings: match.currentInnings }).sort({ seq: 1 });
   const score = calculateScore(balls);
   const q = question.toLowerCase();
-  let answer;
-  if (q.includes("score") || q.includes("runs")) answer = `The current score is ${score.runs}/${score.wickets} in ${score.overs} overs.`;
-  else if (q.includes("wicket")) answer = `${score.wickets} wicket${score.wickets === 1 ? "" : "s"} have fallen.`;
-  else if (q.includes("run rate") || q.includes("rate")) answer = `The current run rate is ${score.runRate}.`;
-  else if (q.includes("last over")) {
-    const lastOver = Math.floor(score.legalBalls / 6);
-    const runs = balls.filter(b => b.over === lastOver).reduce((sum, b) => sum + b.runs + b.extras, 0);
-    answer = `${runs} runs were scored in the last over.`;
-  } else answer = `Available match data: ${score.runs}/${score.wickets} from ${score.overs} overs, with a run rate of ${score.runRate}.`;
-  res.json({ answer });
+  let answer = "I can't answer that from the stored match data.";
+  const asksUnsupported = /\b(?:who|which|when|where|why|will|would|could|should|predict|prediction|expect|likely|winner|win|most|highest|lowest|average|player|batter|bowler|team|partnership|strike rate)\b/.test(q) ||
+    /\bby\s+\w+/.test(q);
+  if (!asksUnsupported) {
+    if (q.includes("last over") && balls.length) {
+      const lastOver = balls[balls.length - 1].over;
+      const runs = balls.filter(ball => ball.over === lastOver).reduce((sum, ball) => sum + ball.runs + ball.extras, 0);
+      answer = `${runs} runs were recorded in over ${lastOver}.`;
+    } else if (q.includes("last ball") && balls.length) {
+      const ball = balls[balls.length - 1];
+      answer = `The latest delivery (over ${ball.over}.${ball.ball}) added ${ball.runs + ball.extras} run${ball.runs + ball.extras === 1 ? "" : "s"}${ball.wicket ? " and a wicket" : ""}.`;
+    } else if (q.includes("score") || q.includes("runs")) answer = `The current score is ${score.runs}/${score.wickets} in ${score.overs} overs.`;
+    else if (q.includes("wicket")) answer = `${score.wickets} wicket${score.wickets === 1 ? "" : "s"} have fallen.`;
+    else if (q.includes("run rate")) answer = `The current run rate is ${score.runRate}.`;
+    else if (q.includes("extra")) answer = `${score.extras} extra${score.extras === 1 ? "" : "s"} have been recorded.`;
+    else if (q.includes("boundary")) {
+      const fours = balls.filter(ball => ball.runs === 4).length;
+      const sixes = balls.filter(ball => ball.runs === 6).length;
+      answer = `${fours + sixes} boundaries have been recorded (${fours} fours and ${sixes} sixes).`;
+    } else if (q.includes("four") && q.includes("six")) {
+      const fours = balls.filter(ball => ball.runs === 4).length;
+      const sixes = balls.filter(ball => ball.runs === 6).length;
+      answer = `${fours} fours and ${sixes} sixes have been recorded in this innings.`;
+    } else if (q.includes("four")) {
+      const count = balls.filter(ball => ball.runs === 4).length;
+      answer = `${count} four${count === 1 ? "" : "s"} have been recorded in this innings.`;
+    } else if (q.includes("six")) {
+      const count = balls.filter(ball => ball.runs === 6).length;
+      answer = `${count} six${count === 1 ? "" : "es"} have been recorded in this innings.`;
+    }
+  }
+  res.json({ answer: answer === "I can't answer that from the stored match data."
+    ? answer
+    : await generateGroundedAnswer(question, answer) });
 }

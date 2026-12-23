@@ -9,6 +9,9 @@ import { createSocketServer } from "./sockets/socket.js";
 import { ensureDemoMatch, startDemoSimulator, generateBall } from "./simulator/demoSimulator.js";
 
 export async function createApp({ startServices = true } = {}) {
+  if (process.env.NODE_ENV === "production" && (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32)) {
+    throw new Error("JWT_SECRET must contain at least 32 characters in production");
+  }
   const app = express();
   app.use(cors({ origin: process.env.CORS_ORIGIN || "*" }));
   app.use(express.json({ limit: "100kb" }));
@@ -20,7 +23,7 @@ export async function createApp({ startServices = true } = {}) {
     await ensureDemoMatch();
     return generateBall("demo", io);
   }));
-  if (startServices) await startDemoSimulator(io);
+  if (startServices) app.locals.stopSimulator = await startDemoSimulator(io);
   return { app, server, io };
 }
 
