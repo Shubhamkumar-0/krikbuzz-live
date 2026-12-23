@@ -54,6 +54,33 @@ Invalid credentials return `401`. Duplicate signup returns `409`.
 
 Returns an array of stored match documents.
 
+### Today's real fixtures and scores
+
+`GET /api/matches/today`
+
+This supplementary endpoint reads CricketData.org's current-match and match-list APIs. It filters fixtures to the current date in India Standard Time and returns provider-reported scores; it does not create or persist synthetic deliveries.
+
+With `CRICKET_API_KEY` configured, the response is:
+
+```json
+{
+  "configured": true,
+  "source": "CricketData.org",
+  "date": "2026-12-24",
+  "updatedAt": "<ISO date>",
+  "matches": [{
+    "id": "<provider-match-id>",
+    "name": "India vs Australia",
+    "teams": ["India", "Australia"],
+    "status": "Match in progress",
+    "isLive": true,
+    "score": [{"inning":"India Inning 1","runs":142,"wickets":3,"overs":16.2}]
+  }]
+}
+```
+
+Without a key it returns `{"configured":false,"source":"CricketData.org","date":"<India date>","matches":[]}`. A temporary current-score provider failure returns `503`; if only the schedule lookup fails, the response includes a `warning` and any available current matches. Current-score requests are cached for five minutes and schedule pages for six hours to respect provider quotas. Provider plan and coverage determine which fixtures and scores are available; this endpoint does not provide ball-by-ball events.
+
 ### Match detail
 
 `GET /api/matches/:id`
@@ -166,4 +193,4 @@ Events:
 
 ## Error responses
 
-Errors use a JSON `{ "message":"..." }` body. Common statuses: `400` invalid input, `401` missing/invalid bearer token, `403` insufficient role, `404` unknown match, `409` duplicate signup/prediction, `422` moderated chat rejection, `423` locked prediction, `429` chat rate limit, and `503` moderation provider unavailable.
+Errors use a JSON `{ "message":"..." }` body. Common statuses: `400` invalid input, `401` missing/invalid bearer token, `403` insufficient role, `404` unknown match, `409` duplicate signup/prediction, `422` moderated chat rejection, `423` locked prediction, `429` chat rate limit, and `503` provider or moderation service unavailable.

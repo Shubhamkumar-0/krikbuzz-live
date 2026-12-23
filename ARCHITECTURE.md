@@ -3,25 +3,26 @@
 ## System diagram
 
 ```text
-                REST /api/*                         Socket.IO /ws
-┌──────────────────────────────┐           ┌────────────────────────────┐
-│ React + Vite browser         │──────────▶│ Express API + Socket.IO     │
-│ Match centre, auth, chat UI  │           │ JWT + role middleware       │
-└─────────────┬────────────────┘           └────────────┬───────────────┘
-              │                                         │
-              │ REST reads/writes                      │ persisted ball
-              ▼                                         │ then broadcast
-┌──────────────────────────────┐◀───────────────────────┘
-│ MongoDB / Mongoose           │
-│ User, Match, Ball,           │
-│ Prediction, ChatMessage      │
-└──────────────────────────────┘
-              ▲
-              │ every 3 seconds
-┌─────────────┴────────────────┐        async, non-blocking
-│ Demo simulator (match=demo)  │───────▶ AI commentary / moderation
-└──────────────────────────────┘        Groq or OpenRouter (optional)
+             REST /api/* + Socket.IO /ws                  HTTPS (today's fixtures)
+┌──────────────────────────────┐           ┌────────────────────────────┐            ┌──────────────────────┐
+│ React + Vite browser         │──────────▶│ Express API + Socket.IO     │───────────▶│ CricketData.org API   │
+│ Today's scores, demo, auth   │           │ JWT + role middleware       │            │ Fixtures and scores  │
+└──────────────────────────────┘           └────────────┬───────────────┘            └──────────────────────┘
+                                                        │ persist before broadcast
+                                                        ▼
+                                             ┌──────────────────────────────┐
+                                             │ MongoDB / Mongoose           │
+                                             │ User, Match, Ball,           │
+                                             │ Prediction, ChatMessage      │
+                                             └──────────────────────────────┘
+                                                        ▲
+                                                        │ every 3 seconds
+                                             ┌──────────┴───────────────────┐        async, non-blocking
+                                             │ Demo simulator (match=demo)  │───────▶ AI commentary / moderation
+                                             └──────────────────────────────┘        Groq or OpenRouter (optional)
 ```
+
+The provider adapter runs on the backend only. Its API key is never sent to the browser.
 
 ## Data model
 
@@ -43,6 +44,13 @@ The score utility sums batter runs plus extras, counts wickets, counts only lega
 
 REST ball recovery uses the same exclusive `since` cursor and returns up to 1,000 records per request. Clients continue from the last returned sequence when another page is needed. WebSocket recovery streams all persisted records after the cursor.
 
+## Today's real fixture feed
+
+- `GET /api/matches/today` calls CricketData.org's `currentMatches` and `matches` endpoints, filters provider fixtures to the current India Standard Time date, and returns normalized match summaries.
+- Current scores are cached in-process for five minutes. The first four schedule pages (up to 100 results) are cached for six hours; provider failures are surfaced rather than replaced with demo data.
+- Provider score snapshots are display-only and are not inserted as `Ball` documents. The demo simulator remains the only source of synthetic ball events, predictions, chat, and challenge WebSocket traffic.
+- This provider integration does not promise ball-by-ball coverage; that depends on the provider's plan and endpoint access.
+
 ## Prediction flow
 
 - A prediction is accepted only for the current innings and upcoming over; any delivery recorded for the requested over locks new predictions.
@@ -63,6 +71,7 @@ REST ball recovery uses the same exclusive `since` cursor and returns up to 1,00
 - **Socket.IO:** provides WebSocket transport and reconnect support while keeping the required `/ws` path and `matchId`/`since` query contract.
 - **Persist before publish:** clients can recover a delivery after a disconnect because an emitted ball always exists in MongoDB first.
 - **No AI in the feed critical path:** optional provider latency/failure cannot delay delivery persistence or live broadcasts.
+- **Separate real-score and demo feeds:** the provider supplies fixture/score summaries; stored delivery, prediction, chat, and WebSocket features remain tied to the explicit synthetic `demo` match.
 - **Single-instance demo assumption:** simulator serialization and chat rate limits are process-local. Running multiple backend replicas would require distributed coordination and shared rate-limit state; Redis and such multi-instance support are intentionally not included.
 - **Constrained Ask answers:** deterministic calculations provide candidate answers, and optional AI may select only an exact candidate. This avoids presenting generated or unsupported statistics as facts; only recognized questions about stored match data are answerable.
 - **No chat-history endpoint:** chat is persisted, but the required API contract does not include history retrieval. Clients see new messages received while connected.

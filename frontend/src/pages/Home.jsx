@@ -1,19 +1,139 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Radio, Users, Trophy, MessageCircle } from "lucide-react";
+import { Activity, MessageCircle, Radio, Trophy, Users } from "lucide-react";
+import api from "../services/api";
+
+function displayDate(date) {
+  return new Intl.DateTimeFormat("en-IN", {
+    dateStyle: "full",
+    timeZone: "Asia/Kolkata"
+  }).format(new Date(`${date}T12:00:00+05:30`));
+}
+
+function displayUpdateTime(value) {
+  if (!value) return "";
+  return new Intl.DateTimeFormat("en-IN", {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "Asia/Kolkata"
+  }).format(new Date(value));
+}
+
+function displayMatchTime(value) {
+  if (!value) return "Today";
+  const dateTime = String(value);
+  const normalized = /(?:Z|[+-]\d\d:\d\d)$/i.test(dateTime) ? dateTime : `${dateTime}Z`;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) return "Today";
+  return new Intl.DateTimeFormat("en-IN", {
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "Asia/Kolkata"
+  }).format(date);
+}
 
 export default function Home() {
+  const [feed, setFeed] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState("");
+  const active = useRef(true);
+
+  const load = useCallback(async (initial = false) => {
+    if (initial) setLoading(true);
+    else setRefreshing(true);
+    try {
+      const response = await api.get("/api/matches/today");
+      if (active.current) {
+        setFeed(response.data);
+        setError("");
+      }
+    } catch (requestError) {
+      if (active.current) setError(requestError.response?.data?.message || "The real cricket feed could not be reached.");
+    } finally {
+      if (active.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    active.current = true;
+    load(true);
+    const timer = setInterval(load, 60_000);
+    return () => {
+      active.current = false;
+      clearInterval(timer);
+    };
+  }, [load]);
+
   return <main>
     <section className="hero">
-      <div className="live-pill"><span/> LIVE NOW</div>
-      <h1>Cricket, in<br/><strong>every moment.</strong></h1>
-      <p>Follow every ball, predict every over, and join thousands of fans in the match centre.</p>
-      <Link className="primary-button" to="/match/demo">Enter live match <span>→</span></Link>
+      <div className="live-pill"><span/> REAL FIXTURES · INDIA TIME</div>
+      <h1>Today's cricket,<br/><strong>without the guesswork.</strong></h1>
+      <p>See provider-reported match status and scores. Real fixtures are kept separate from the challenge's ball-by-ball demo.</p>
+      <a className="primary-button" href="#today-matches">See today's matches <span>↓</span></a>
     </section>
-    <section className="feature-grid">
-      <article><Radio/><h3>Real-time centre</h3><p>Ball-by-ball action powered by live WebSockets.</p></article>
+
+    <section className="today-section" id="today-matches" aria-labelledby="today-heading">
+      <header className="today-heading">
+        <div><span className="section-eyebrow">CRICKET DATA</span><h2 id="today-heading">Today's matches</h2></div>
+        <span className="source-label">Source: CricketData.org</span>
+      </header>
+
+      {loading && <div className="feed-state" role="status">Loading today's real match data…</div>}
+      {error && <div className="feed-error" role="alert">
+        <span>{error} {feed ? "Showing the last successful update, if available." : "No simulated scores are substituted."}</span>
+        <button type="button" onClick={() => load()} disabled={refreshing}>{refreshing ? "Retrying…" : "Retry"}</button>
+      </div>}
+      {!loading && feed && !feed.configured && <div className="feed-state feed-setup">
+        <Radio size={20}/>
+        <div><b>Real match feed not configured</b><p>Add a CricketData.org API key as <code>CRICKET_API_KEY</code> in the backend <code>.env</code> file, then restart the server. No fixture or score is fabricated.</p>
+          <a href="https://cricketdata.org/member.aspx" target="_blank" rel="noreferrer">Get an API key <span aria-hidden="true">↗</span></a>
+        </div>
+      </div>}
+      {!loading && feed?.configured && feed.matches.length === 0 && <div className="feed-state">
+        {feed.warning
+          ? "The fixture list is unavailable right now; no unverified matches are shown."
+          : `No provider-listed fixtures were found for ${displayDate(feed.date)}.`}
+      </div>}
+      {!loading && feed?.matches?.length > 0 && <div className="today-match-grid">
+        {feed.matches.map(match => <article className="today-match-card" key={match.id}>
+          <header>
+            <span className={`match-status ${match.isLive ? "is-live" : ""}`}>{match.isLive ? "LIVE" : match.status}</span>
+            {match.matchType && <span className="match-type">{match.matchType}</span>}
+          </header>
+          <h3>{match.name}</h3>
+          {match.teams.length > 0 && <p className="match-teams">{match.teams.join(" · ")}</p>}
+          {match.score.length > 0 && <div className="provider-scores">
+            {match.score.map((innings, index) => <div key={`${match.id}-${index}`}>
+              <span>{innings.inning || `Innings ${index + 1}`}</span>
+              <b>{innings.runs ?? "—"}/{innings.wickets ?? "—"}</b>
+              {innings.overs != null && <small>{innings.overs} overs</small>}
+            </div>)}
+          </div>}
+          <footer>
+            <span>{match.venue || "Venue not listed"}</span>
+            <span>{displayMatchTime(match.dateTimeGMT)} IST</span>
+          </footer>
+        </article>)}
+      </div>}
+      {feed?.warning && <p className="feed-warning" role="status">{feed.warning}</p>}
+      {feed?.updatedAt && <p className="feed-updated">Provider data updated at {displayUpdateTime(feed.updatedAt)} IST. The score feed refreshes periodically.</p>}
+    </section>
+
+    <section className="demo-callout">
+      <div><span className="section-eyebrow">ACCIO CHALLENGE</span><h2>Want the full interactive match centre?</h2>
+        <p>The demo simulator generates synthetic deliveries every three seconds. It is for testing predictions, chat, commentary and WebSocket recovery—not a real fixture.</p></div>
+      <Link className="primary-button" to="/match/demo">Open demo simulator <span>→</span></Link>
+    </section>
+
+    <section className="feature-grid" aria-label="Demo match features">
+      <article><Activity/><h3>Demo WebSocket</h3><p>Persisted simulated deliveries with ordered reconnect recovery.</p></article>
       <article><Trophy/><h3>Over predictions</h3><p>Call the next over and climb the live leaderboard.</p></article>
-      <article><Users/><h3>Fan chat</h3><p>Celebrate, debate and react together.</p></article>
-      <article><MessageCircle/><h3>Ask the Match</h3><p>Get factual answers grounded in live match data.</p></article>
+      <article><Users/><h3>Fan chat</h3><p>Celebrate, debate and react together in the demo match.</p></article>
+      <article><MessageCircle/><h3>Ask the Match</h3><p>Get factual answers grounded in stored demo deliveries.</p></article>
     </section>
   </main>;
 }

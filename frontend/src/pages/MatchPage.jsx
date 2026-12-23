@@ -212,7 +212,7 @@ export default function MatchPage() {
     }
   }
 
-  if (loading) return <main className="loading-page" role="status">Loading live match…</main>;
+  if (loading) return <main className="loading-page" role="status">Loading demo match…</main>;
   if (!match) return <main className="loading-page"><p role="alert">{notice || "Match data is unavailable."}</p><Link to="/">Back to matches</Link></main>;
 
   const score = match.score || {};
@@ -222,13 +222,13 @@ export default function MatchPage() {
   const nextOver = Math.floor((score.legalBalls || 0) / 6) + 1;
   return <main className="match-page">
     <section className="match-header">
-      <div><div className="series-line"><span className="live-dot"/> LIVE · T20 INTERNATIONAL</div><h1>{match.name}</h1></div>
+      <div><div className="series-line">DEMO SIMULATION · SYNTHETIC DELIVERIES</div><h1>{match.name}</h1></div>
       <div className={`connection ${connected ? "connected" : ""}`} role="status" aria-live="polite">
-        <Wifi size={14}/>{connected ? "Live" : "Reconnecting"}
+        <Wifi size={14}/>{connected ? "Simulator connected" : "Simulator offline"}
       </div>
     </section>
     {notice && <div className="notice" role="status"><span>{notice}</span><button aria-label="Dismiss message" onClick={() => setNotice("")}>×</button></div>}
-    <section className="score-card" aria-label="Live scoreboard" aria-live="polite">
+    <section className="score-card" aria-label="Demo scoreboard" aria-live="polite">
       <div className="team-heading"><span className="team-badge ind">IND</span><div><b>{match.teams?.[0] || "India"}</b><small>Batting</small></div></div>
       <div className="score"><strong>{score.runs || 0}<i>/{score.wickets || 0}</i></strong><span>{score.overs || "0.0"} overs</span></div>
       <div className="score-meta"><div><small>Run rate</small><b>{score.runRate || "0.00"}</b></div><div><small>Extras</small><b>{score.extras || 0}</b></div></div>

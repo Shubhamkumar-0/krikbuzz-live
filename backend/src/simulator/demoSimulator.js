@@ -14,8 +14,8 @@ export async function ensureDemoMatch() {
   const match = await Match.findOneAndUpdate(
     { matchId: "demo" },
     {
+      $set: { name: "Demo Match: India vs Australia T20" },
       $setOnInsert: {
-        name: "India vs Australia - Live T20",
         teams: ["India", "Australia"],
         innings: [{ innings: 1, battingTeam: "India", bowlingTeam: "Australia" }],
         status: "live",

@@ -1,12 +1,16 @@
-import "dotenv/config";
+import dotenv from "dotenv";
 import express from "express";
 import cors from "cors";
 import http from "node:http";
 import mongoose from "mongoose";
+import { resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import { connectDB } from "./config/db.js";
 import routes from "./routes/index.js";
 import { createSocketServer } from "./sockets/socket.js";
 import { ensureDemoMatch, startDemoSimulator, generateBall } from "./simulator/demoSimulator.js";
+
+dotenv.config({ path: resolve(dirname(fileURLToPath(import.meta.url)), "../../.env") });
 
 export async function createApp({ startServices = true } = {}) {
   if (process.env.NODE_ENV === "production" && (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32)) {

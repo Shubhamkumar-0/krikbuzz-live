@@ -54,8 +54,10 @@ function waitForEvent(client, eventName, timeoutMs = 5000) {
 test("API, simulator, prediction, chat, and websocket integration", async t => {
   const previousSecret = process.env.JWT_SECRET;
   const previousAiKey = process.env.AI_API_KEY;
+  const previousCricketKey = process.env.CRICKET_API_KEY;
   process.env.JWT_SECRET = "integration-test-secret";
   delete process.env.AI_API_KEY;
+  delete process.env.CRICKET_API_KEY;
   const databaseName = `krikbuzz_test_${process.pid}_${Date.now()}`;
   const uri = process.env.MONGODB_TEST_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/krikbuzz";
   await mongoose.connect(uri, { dbName: databaseName, serverSelectionTimeoutMS: 5000 });
@@ -66,6 +68,13 @@ test("API, simulator, prediction, chat, and websocket integration", async t => {
   const clients = [];
 
   try {
+    await t.test("today feed reports missing provider configuration without substituting demo data", async () => {
+      const response = await request(app).get("/api/matches/today").expect(200);
+      assert.equal(response.body.configured, false);
+      assert.equal(response.body.source, "CricketData.org");
+      assert.deepEqual(response.body.matches, []);
+    });
+
     await t.test("health and authentication contract", async () => {
       assert.deepEqual((await request(app).get("/api/health")).body, { status: "ok" });
       const signup = await request(app).post("/api/auth/signup").send({
@@ -101,6 +110,7 @@ test("API, simulator, prediction, chat, and websocket integration", async t => {
       await Prediction.deleteMany({ matchId: "demo" });
       await Match.deleteMany({ matchId: "demo" });
       const match = await ensureDemoMatch();
+      assert.equal(match.name, "Demo Match: India vs Australia T20");
       const seededBalls = Array.from({ length: 5 }, (_, index) => ({
         matchId: "demo", innings: 1, seq: index + 1, over: 1, ball: index + 1,
         runs: 2, extras: 0, extraType: "none", wicket: false, legal: true
@@ -298,5 +308,7 @@ test("API, simulator, prediction, chat, and websocket integration", async t => {
     else process.env.JWT_SECRET = previousSecret;
     if (previousAiKey === undefined) delete process.env.AI_API_KEY;
     else process.env.AI_API_KEY = previousAiKey;
+    if (previousCricketKey === undefined) delete process.env.CRICKET_API_KEY;
+    else process.env.CRICKET_API_KEY = previousCricketKey;
   }
 });

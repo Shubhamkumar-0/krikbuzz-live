@@ -1,5 +1,5 @@
 import { Navigate, Route, Routes, Link, NavLink } from "react-router-dom";
-import { Activity, BarChart3, MessageCircle, Shield, UserRound } from "lucide-react";
+import { UserRound } from "lucide-react";
 import { useAuth } from "./context/AuthContext";
 import Home from "./pages/Home";
 import AuthPage from "./pages/AuthPage";
@@ -12,7 +12,8 @@ function Layout({ children }) {
     <header className="topbar">
       <Link className="brand" to="/"><span className="brand-mark">K</span><b>KRIKBUZZ</b><em>LIVE</em></Link>
       <nav>
-        <NavLink to="/match/demo">Live</NavLink>
+        <NavLink to="/" end>Today</NavLink>
+        <NavLink to="/match/demo">Demo</NavLink>
         {user?.role === "admin" && <NavLink to="/admin">Admin</NavLink>}
       </nav>
       {user ? <button className="user-button" onClick={logout}><UserRound size={16}/>{user.name}</button> :

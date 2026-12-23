@@ -14,9 +14,10 @@ Krikbuzz Live is a mobile-first live cricket match centre for the Accio Job Roun
 | AI commentary | Implemented; commentary is generated asynchronously for every delivery. Provider output is accepted only if it exactly matches a fact-only candidate; otherwise factual fallback text is used. |
 | Ask the Match | Implemented with answers derived from stored delivery data. Optional AI can select only from fact-checked answer strings; unsupported questions receive an explicit refusal. |
 | Demo simulator | Implemented for match ID `demo`; the server generates and persists a ball every three seconds. |
+| Today's real fixtures and scores | Implemented as a separate CricketData.org feed. Real provider scores are never replaced by simulator data; an API key is required. |
 | UI and accessibility | Implemented; responsive match centre, loading/error/empty states, keyboard-focus styling, labels, and live status announcements. |
 
-The simulator currently models the first innings of the demo match. The chat API does not expose historical chat retrieval, so the chat panel displays messages received during the current connection.
+The simulator currently models the first innings of the demo match. The chat API does not expose historical chat retrieval, so the chat panel displays messages received during the current connection. The provider integration displays fixture and score summaries only; ball-by-ball Accio functionality remains on the clearly labeled synthetic demo match.
 
 ## Requirements
 
@@ -40,6 +41,7 @@ Edit `.env` and set:
 - `CORS_ORIGIN`: the frontend origin (for local development, `http://localhost:5173`).
 - `AI_API_KEY`: optional API key for the selected AI provider. Leave blank to use factual commentary fallback and basic keyword moderation.
 - `AI_PROVIDER` and `AI_MODEL`: optional provider/model configuration. `AI_PROVIDER` accepts `groq` or `openrouter`.
+- `CRICKET_API_KEY`: optional CricketData.org API key for today's real fixtures and provider-reported scores. Without it, the home page explains that the real feed is not configured and does not show demo scores as real.
 - `VITE_API_URL`: API origin used by the Vite frontend (normally `http://localhost:5000`).
 - `PORT`: backend port (defaults to `5000`).
 - `MONGODB_TEST_URI`: optional MongoDB URI for integration tests. If blank, tests use `MONGODB_URI` or the local default and create a separate, uniquely named test database.
@@ -51,6 +53,12 @@ npm run dev
 ```
 
 Open <http://localhost:5173>. The backend health check is <http://localhost:5000/api/health> and returns exactly `{"status":"ok"}`. MongoDB must be reachable before the backend starts.
+
+## Today's real match data
+
+The home page reads `GET /api/matches/today`, which uses CricketData.org's current-match feed and match-list pages, filtered to the date in India Standard Time. To enable it, obtain a key from [CricketData.org](https://cricketdata.org/member.aspx), set `CRICKET_API_KEY` in the backend `.env`, and restart the backend. Do not put this key in frontend variables or commit it.
+
+Current scores are cached for five minutes and schedule pages for six hours. The schedule lookup examines up to the first 100 provider match-list results. Availability, quotas, and ball-by-ball coverage depend on the provider plan. This integration intentionally does not convert provider score snapshots into fake delivery events; the `/match/demo` simulator is separate and labeled as synthetic.
 
 ## Accounts and admin access
 
@@ -75,7 +83,7 @@ Run all backend tests from the repository root:
 npm test
 ```
 
-Integration tests require a reachable MongoDB server. They create a uniquely named isolated database and drop only that test database when complete. Tests cover authentication, admin enforcement, score arithmetic, persistent sequences, simulator cadence, prediction locks/scoring/duplicates, chat rate limits/moderation, Ask the Match grounding/refusal, WebSocket recovery, and 50 simultaneous clients.
+Integration tests require a reachable MongoDB server. They create a uniquely named isolated database and drop only that test database when complete. Tests cover authentication, admin enforcement, score arithmetic, persistent sequences, simulator cadence, prediction locks/scoring/duplicates, chat rate limits/moderation, Ask the Match grounding/refusal, WebSocket recovery, and 50 simultaneous clients. Provider adapter tests use stub responses and verify date filtering, score normalization, unconfigured behavior, and provider errors without making external requests.
 
 Build the production frontend:
 
@@ -93,10 +101,10 @@ npm run build
 - **Ball commentary:** when `AI_API_KEY` is set, the configured provider chooses from candidate one-line commentary generated solely from the persisted ball fields. Any response not exactly equal to a candidate is discarded. Without a key, the same factual fallback is used. The ball is persisted and broadcast before commentary generation completes.
 - **Chat moderation:** a configured provider returns a strict JSON approval decision. Provider failure or invalid output prevents message acceptance with HTTP 503; a small local keyword check also rejects obvious abusive terms with HTTP 422. With no API key, only this local check runs.
 - **Ask the Match:** answers are derived directly from stored balls and computed scores. When a key is configured, the model may choose only from exact fact-checked answer strings; all other output is discarded. Unsupported questions are refused before any model call.
-- No API key is required to run or test the application. AI calls are made only when a key is configured; test cases stub provider responses and do not call an external AI service.
+- No AI key is required to run or test the application. `CRICKET_API_KEY` is needed only for the real fixture feed; without it, the app still runs and clearly reports that provider data is not configured. AI calls are made only when an AI key is configured; test cases stub provider responses and do not call an external AI service.
 
 ## Deployment notes
 
-Deploy `frontend/dist` to a static host and the `backend` workspace to a Node.js host. Configure `MONGODB_URI`, `JWT_SECRET` (at least 32 characters), `CORS_ORIGIN`, and optionally AI settings on the backend. Set `VITE_API_URL` to the deployed backend origin at frontend build time, and configure the proxy/host to allow WebSocket upgrades on `/ws`. Run one backend instance for the demo simulator: its sequencing and chat rate-limit state are process-local.
+Deploy `frontend/dist` to a static host and the `backend` workspace to a Node.js host. Configure `MONGODB_URI`, `JWT_SECRET` (at least 32 characters), `CORS_ORIGIN`, and optionally AI and `CRICKET_API_KEY` settings on the backend. Set `VITE_API_URL` to the deployed backend origin at frontend build time, and configure the proxy/host to allow WebSocket upgrades on `/ws`. Run one backend instance for the demo simulator: its sequencing and chat rate-limit state are process-local.
 
 Never commit `.env` or real credentials. `.env.example` contains placeholders only; `.gitignore` excludes local environment files.
