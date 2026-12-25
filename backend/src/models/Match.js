@@ -18,7 +18,8 @@ const matchSchema = new mongoose.Schema({
   source: { type: String, enum: ["demo", "provider"], default: "demo" },
   innings: { type: [inningsSchema], default: [] },
   status: { type: String, enum: ["live", "innings-break", "finished", "scheduled"], default: "live" },
-  currentInnings: { type: Number, default: 1 }
+  currentInnings: { type: Number, default: 1 },
+  providerDetails: { type: mongoose.Schema.Types.Mixed, default: null }
 }, { timestamps: true });
 
 export default mongoose.model("Match", matchSchema);

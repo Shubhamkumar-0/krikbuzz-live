@@ -165,12 +165,13 @@ export default function LiveMatchPage() {
       </div>
     </header>
 
+    {match.dataFresh === false && <div className="feed-state" role="status">{match.dataMessage}</div>}
     {error && <div className="feed-error" role="alert"><span>{error}</span><button onClick={() => loadMatch()}>Retry</button></div>}
 
     <section className="live-score-panel" aria-label="Provider-reported score">
       <div className="live-score-panel-heading">
         <div><span className={`match-status ${match.isLive ? "is-live" : ""}`}>{match.isLive ? "LIVE" : match.status}</span>
-          <span className="live-score-source">Official provider score</span></div>
+          <span className="live-score-source">{match.dataFresh === false ? "Saved match info" : "Official provider score"}</span></div>
         <button className="refresh-button" type="button" onClick={() => loadMatch()} disabled={refreshing} aria-label="Refresh live score">
           <RefreshCw size={15} className={refreshing ? "is-spinning" : ""}/>{refreshing ? "Refreshing" : "Refresh"}
         </button>
@@ -181,8 +182,14 @@ export default function LiveMatchPage() {
           <strong>{innings.runs ?? "—"}/{innings.wickets ?? "—"}</strong>
           <small>{innings.overs ?? "—"} overs</small>
         </div>)}
-      </div> : <p className="live-no-score">The provider has not published a score yet.</p>}
-      <p className="live-updated">Provider feed updated at {formatUpdateTime(match.updatedAt || updatedAt)} IST. This view refreshes every five minutes.</p>
+      </div> : <p className="live-no-score">
+        {match.dataFresh === false ? "Current score unavailable; saved match details are shown." : "The provider has not published a score yet."}
+      </p>}
+      <p className="live-updated">
+        {match.dataFresh === false
+          ? `Match details last saved at ${formatUpdateTime(match.updatedAt)} IST.`
+          : `Provider feed updated at ${formatUpdateTime(match.updatedAt || updatedAt)} IST. This view refreshes every five minutes.`}
+      </p>
     </section>
 
     <div className="live-match-layout">

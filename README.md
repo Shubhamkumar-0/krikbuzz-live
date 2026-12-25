@@ -14,8 +14,8 @@ Krikbuzz Live is a mobile-first live cricket match centre for the Accio Job Roun
 | AI commentary | Implemented; commentary is generated asynchronously for every delivery. Provider output is accepted only if it exactly matches a fact-only candidate; otherwise factual fallback text is used. |
 | Ask the Match | Implemented with answers derived from stored delivery data. Optional AI can select only from fact-checked answer strings; unsupported questions receive an explicit refusal. |
 | Demo simulator | Implemented for match ID `demo`; the server generates and persists a ball every three seconds. |
-| Today's real fixtures and scores | Implemented as a separate CricketData.org feed. Real provider scores are never replaced by simulator data; an API key is required. |
-| Real match centre | Fixture cards open a provider-backed detail page with scorecard when the match and plan support it, plus a real-match chat room. No synthetic balls are generated for provider match IDs. |
+| Live, upcoming, and previous provider matches | Implemented as separate home-page sections. Completed provider snapshots are saved for recent results; real scores are never replaced by simulator data. |
+| Real match centre | Fixture and result cards open a provider-backed detail page with scorecard when the match and plan support it, plus a real-match chat room. No synthetic balls are generated for provider match IDs. |
 | UI and accessibility | Implemented; responsive match centre, consistent forest-green visual system, match cards, loading/error/empty states, keyboard-focus styling, labels, and live status announcements. |
 
 The simulator currently models the first innings of the demo match. Provider scorecards require match coverage and Fantasy API access; provider ball-by-ball data is not currently used, so real-match prediction scoring is deliberately unavailable rather than inferred from synthetic deliveries.
@@ -26,7 +26,7 @@ The React single-page app uses React Router and a shared header/authentication c
 
 | Route | Screen | Behavior |
 | --- | --- | --- |
-| `/` | Today's matches | Loads provider-reported fixtures, refreshes periodically, and presents explicit loading, configuration, empty, and retryable error states. Each fixture opens its real match centre. |
+| `/` | Cricket feed | Separates provider-reported live matches, today's upcoming fixtures, and saved completed results. Refreshes periodically and presents explicit loading, configuration, empty, and retryable error states. |
 | `/live/:id` | Provider match centre | Displays provider score and an available scorecard, with persisted per-match chat and realtime updates. Scored predictions remain disabled until real ball-by-ball data is supported. |
 | `/match/:id` | Match centre | Loads match, delivery history, and leaderboard; reconnects to Socket.IO for ordered live commentary, predictions, chat, and Ask the Match. |
 | `/login`, `/signup` | Authentication | Signs in or creates a fan account, stores the returned JWT/user in browser local storage, and opens the demo match. |
@@ -73,9 +73,9 @@ Open <http://localhost:5173>. The backend health check is <http://localhost:5000
 
 The home page reads `GET /api/matches/today`, which uses CricketData.org's current-match feed and match-list pages, filtered to the date in India Standard Time. To enable it, obtain a key from [CricketData.org](https://cricketdata.org/member.aspx), set `CRICKET_API_KEY` in the backend `.env`, and restart the backend. Do not put this key in frontend variables or commit it.
 
-Current scores are cached for five minutes and schedule pages for six hours. The schedule lookup examines up to the first 100 provider match-list results. Availability, quotas, and ball-by-ball coverage depend on the provider plan. This integration intentionally does not convert provider score snapshots into fake delivery events; the `/match/demo` simulator is separate and labeled as synthetic.
+Current scores are cached for five minutes and schedule pages for six hours. The schedule lookup examines up to the first 100 provider match-list results. Successful feed refreshes save provider snapshots in MongoDB; `GET /api/matches/provider/previous` supplies the recent completed-results section. Availability, quotas, and ball-by-ball coverage depend on the provider plan. This integration intentionally does not convert provider score snapshots into fake delivery events; the `/match/demo` simulator is separate and labeled as synthetic.
 
-Fixture cards open `/live/:id`. Its scorecard is fetched only when CricketData.org marks that fixture as covered and the provider plan permits the Fantasy Scorecard API; otherwise the real summary score and a coverage explanation remain visible. See the provider's [scorecard and ball-by-ball documentation](https://cricketdata.org/how-to-use-fantasy-cricket-api.aspx) for plan limits. Real-match chat is persisted and realtime. Prediction points/leaderboards are demo-only until verified provider ball-by-ball updates are supported.
+Fixture and previous-result cards open `/live/:id`; old IDs resolve through CricketData.org's `match_info` endpoint. The latest provider details and covered scorecards are saved so completed matches remain viewable during provider outages, without presenting saved data as live. A scorecard is fetched only when CricketData.org marks that fixture as covered and the provider plan permits the Fantasy Scorecard API; otherwise a coverage explanation remains visible. See the provider's [scorecard and ball-by-ball documentation](https://cricketdata.org/how-to-use-fantasy-cricket-api.aspx) for plan limits. Real-match chat is persisted and realtime. Prediction points/leaderboards are demo-only until verified provider ball-by-ball updates are supported.
 
 ## Accounts and admin access
 

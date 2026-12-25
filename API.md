@@ -60,6 +60,8 @@ Returns an array of stored match documents.
 
 This supplementary endpoint reads CricketData.org's current-match and match-list APIs. It filters fixtures to the current date in India Standard Time and returns provider-reported scores; it does not create or persist synthetic deliveries.
 
+Provider fixture snapshots are saved to MongoDB so completed games remain available in the recent-results list.
+
 With `CRICKET_API_KEY` configured, the response is:
 
 ```json
@@ -85,7 +87,9 @@ Without a key it returns `{"configured":false,"source":"CricketData.org","date":
 
 `GET /api/matches/provider/:id`
 
-Use the provider match ID returned by `/api/matches/today`. The response contains the provider's match summary and, when that match is marked `fantasyEnabled` and the API plan permits it, a detailed scorecard:
+Use the provider match ID returned by `/api/matches/today`. If a fixture has rolled off today's list, the API resolves the ID through CricketData.org's `match_info` endpoint. Previously opened matches remain accessible when provider data is unavailable, but that fallback is explicitly marked `dataFresh: false` and does not show a stale score as current.
+
+The response contains the provider's match summary and, when that match is marked `fantasyEnabled` and the API plan permits it, a detailed scorecard:
 
 ```json
 {
@@ -101,6 +105,12 @@ Use the provider match ID returned by `/api/matches/today`. The response contain
 ```
 
 Detailed scorecards depend on CricketData.org match coverage and plan access. When unavailable, `scorecardAvailable` is `false` and `scorecardMessage` explains the limitation; provider-reported summary scores remain available. Opening the provider match centre registers that provider ID for its own persisted chat room. It never creates simulated balls. Scored predictions remain disabled until verified provider ball-by-ball data is available.
+
+### Previous provider results
+
+`GET /api/matches/provider/previous`
+
+Returns the 20 most recently saved provider matches with a completed result. Each item includes its saved provider summary and scorecard when available. Opening a result refreshes it from the provider by match ID; saved details remain available if the provider cannot be reached.
 
 ### Match detail
 

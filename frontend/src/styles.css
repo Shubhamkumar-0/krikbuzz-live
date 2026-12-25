@@ -113,6 +113,9 @@ a { color: inherit; }
 .primary-button:hover { background: var(--forest-deep); box-shadow: 0 7px 18px rgba(16, 60, 43, .2); }
 .hero .primary-button:hover { background: white; }
 .today-section { max-width: 1160px; margin: 0 auto; padding: 50px 20px 22px; }
+.match-subsection { margin-top: 30px; padding-top: 24px; border-top: 1px solid var(--line); }
+.match-subsection .today-heading { margin-bottom: 14px; }
+.match-subsection .today-heading h2 { font-size: 22px; }
 .today-heading { display: flex; justify-content: space-between; align-items: end; gap: 16px; margin-bottom: 18px; }
 .section-eyebrow { color: #758078; font-size: 10px; font-weight: 800; letter-spacing: .15em; }
 .today-heading h2, .demo-callout h2 { margin: 7px 0 0; color: var(--ink); font-size: 27px; letter-spacing: -.04em; }

@@ -82,9 +82,9 @@ test("normalizes and filters provider fixtures by the Indian match date", async 
   assert.equal(result.matches[0].fantasyEnabled, true);
   assert.equal(result.matches[1].isLive, false);
   assert.equal(result.matches[1].fantasyEnabled, false);
-  assert.equal(requestedOffsets.length, 5);
+  assert.equal(requestedOffsets.length, 2);
   assert.ok(requestedOffsets.includes("currentMatches:0"));
-  assert.ok(requestedOffsets.includes("matches:75"));
+  assert.ok(requestedOffsets.includes("matches:0"));
 });
 
 test("loads provider scorecards only for fixtures with scorecard coverage", async () => {
@@ -127,6 +127,43 @@ test("loads provider scorecards only for fixtures with scorecard coverage", asyn
   assert.equal(details.scorecard[0].inning, "India Inning 1");
   assert.equal(details.predictionAvailable, false);
   assert.equal(requested.filter(endpoint => endpoint === "match_scorecard").length, 1);
+});
+
+test("resolves provider match IDs after they leave today's fixture list", async () => {
+  const requested = [];
+  const matchId = "archived-provider-match";
+  const details = await getLiveMatchDetails(matchId, {
+    apiKey: `match-info-${Date.now()}`,
+    now: new Date("2026-12-24T06:00:00+05:30"),
+    fetchImpl: async input => {
+      const url = new URL(input);
+      const endpoint = url.pathname.split("/").pop();
+      requested.push(endpoint);
+      if (endpoint === "currentMatches" || endpoint === "matches") {
+        return Response.json({ status: "success", data: [] });
+      }
+      assert.equal(endpoint, "match_info");
+      assert.equal(url.searchParams.get("id"), matchId);
+      return Response.json({
+        status: "success",
+        data: {
+          id: matchId,
+          name: "Thailand vs Uzbekistan",
+          teams: ["Thailand", "Uzbekistan"],
+          status: "Match in progress",
+          dateTimeGMT: "2026-12-23T10:00:00",
+          score: [{ inning: "Thailand Inning 1", r: 145, w: 4, o: 18.2 }]
+        }
+      });
+    }
+  });
+
+  assert.equal(details.id, matchId);
+  assert.equal(details.isLive, true);
+  assert.deepEqual(details.score, [{
+    inning: "Thailand Inning 1", runs: 145, wickets: 4, overs: 18.2
+  }]);
+  assert.ok(requested.includes("match_info"));
 });
 
 test("does not request an uncovered scorecard and keeps real-match predictions disabled", async () => {
@@ -176,6 +213,25 @@ test("rejects provider errors instead of returning fabricated match data", async
     assert.doesNotMatch(error.message, new RegExp(apiKey));
     return true;
   });
+});
+
+test("backs off current-feed provider failures instead of retrying on every request", async () => {
+  const apiKey = `blocked-${Date.now()}`;
+  let requestCount = 0;
+  const options = {
+    apiKey,
+    now: new Date("2026-12-24T06:00:00+05:30"),
+    fetchImpl: async () => {
+      requestCount += 1;
+      return Response.json({ status: "failure", reason: "Blocked for 15 minutes" });
+    }
+  };
+
+  await assert.rejects(getTodaysMatches(options), /Blocked for 15 minutes/);
+  const requestsAfterFirstCall = requestCount;
+  await assert.rejects(getTodaysMatches(options), /Blocked for 15 minutes/);
+
+  assert.equal(requestCount, requestsAfterFirstCall);
 });
 
 test("returns current scores with a visible warning when schedule lookup fails", async () => {

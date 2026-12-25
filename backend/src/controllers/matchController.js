@@ -5,10 +5,61 @@ import ChatMessage from "../models/ChatMessage.js";
 import User from "../models/User.js";
 import { calculateScore } from "../utils/scoring.js";
 import { generateBallCommentary, generateGroundedAnswer, moderateText } from "../services/ai.js";
-import { getLiveMatchDetails } from "../services/cricketData.js";
+import { getLiveMatchDetails, isCompletedMatchStatus } from "../services/cricketData.js";
+
+function savedProviderMatchDetails(match) {
+  const savedDetails = match.providerDetails && typeof match.providerDetails === "object"
+    ? match.providerDetails
+    : {};
+  return {
+    ...savedDetails,
+    id: match.matchId,
+    name: match.name,
+    teams: match.teams,
+    status: savedDetails.status || `Saved status: ${match.status}`,
+    isLive: false,
+    venue: savedDetails.venue || null,
+    date: savedDetails.date || null,
+    dateTimeGMT: savedDetails.dateTimeGMT || null,
+    fantasyEnabled: savedDetails.fantasyEnabled === true,
+    score: Array.isArray(savedDetails.score) ? savedDetails.score : [],
+    updatedAt: savedDetails.updatedAt || match.updatedAt,
+    scorecard: Array.isArray(savedDetails.scorecard) ? savedDetails.scorecard : [],
+    scorecardAvailable: savedDetails.scorecardAvailable === true,
+    scorecardMessage: savedDetails.scorecardMessage || "The current scorecard is unavailable while provider data cannot be refreshed.",
+    predictionAvailable: false,
+    predictionMessage: savedDetails.predictionMessage || "Predictions are disabled without current verified provider ball-by-ball data.",
+    dataFresh: false,
+    dataMessage: "Showing saved match details only. Current score and status could not be refreshed from CricketData."
+  };
+}
 
 export async function listMatches(req, res) {
   res.json(await Match.find().sort({ createdAt: -1 }));
+}
+
+export async function listPreviousProviderMatches(req, res) {
+  const matches = await Match.find({ source: "provider", status: "finished" })
+    .sort({ updatedAt: -1 })
+    .limit(20)
+    .lean();
+  res.json(matches.map(match => {
+    const details = match.providerDetails && typeof match.providerDetails === "object"
+      ? match.providerDetails
+      : {};
+    return {
+      ...details,
+      id: match.matchId,
+      name: match.name,
+      teams: match.teams,
+      status: details.status || "Completed",
+      isLive: false,
+      score: Array.isArray(details.score) ? details.score : [],
+      scorecard: Array.isArray(details.scorecard) ? details.scorecard : [],
+      scorecardAvailable: details.scorecardAvailable === true,
+      updatedAt: details.updatedAt || match.updatedAt
+    };
+  }));
 }
 
 export async function getMatch(req, res) {
@@ -20,15 +71,25 @@ export async function getMatch(req, res) {
 }
 
 export async function getProviderMatch(req, res) {
+  const savedMatch = await Match.findOne({ matchId: req.params.id, source: "provider" });
   let details;
   try {
     details = await getLiveMatchDetails(req.params.id);
   } catch (error) {
     console.error("Provider match details are unavailable:", error.message);
-    return res.status(503).json({ message: "Provider match details are temporarily unavailable." });
+    if (savedMatch) return res.json(savedProviderMatchDetails(savedMatch));
+    const providerBlocked = /blocked for 15 minutes/i.test(error.message);
+    return res.status(503).json({
+      message: providerBlocked
+        ? "CricketData has temporarily blocked requests for 15 minutes. Please wait for the provider cooldown to expire."
+        : "Provider match details are temporarily unavailable."
+    });
   }
-  if (!details) return res.status(404).json({ message: "Provider match not found in today's fixtures" });
-  const status = details.isLive ? "live" : /\b(?:won|draw|abandoned|cancelled|completed|result)\b/i.test(details.status)
+  if (!details) {
+    if (savedMatch) return res.json(savedProviderMatchDetails(savedMatch));
+    return res.status(404).json({ message: "Provider match is no longer available from today's fixtures." });
+  }
+  const status = details.isLive ? "live" : isCompletedMatchStatus(details.status)
     ? "finished"
     : "scheduled";
   await Match.findOneAndUpdate({ matchId: details.id }, {
@@ -37,7 +98,8 @@ export async function getProviderMatch(req, res) {
       teams: details.teams,
       source: "provider",
       status,
-      currentInnings: Math.max(details.score.length, 1)
+      currentInnings: Math.max(details.score.length, 1),
+      providerDetails: details
     }
   }, { upsert: true, runValidators: true, setDefaultsOnInsert: true });
   res.json(details);

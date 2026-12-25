@@ -38,8 +38,42 @@ function matchStatusLabel(match) {
   return match.status || "Scheduled";
 }
 
+function isCompletedMatch(match) {
+  return !match.isLive && /\b(?:won|draw|tied|tie|abandoned|cancelled|completed|ended|finished|result)\b/i.test(match.status || "");
+}
+
+function MatchGrid({ matches, previous = false }) {
+  return <div className="today-match-grid">
+    {matches.map(match => <Link className="today-match-link" to={`/live/${encodeURIComponent(match.id)}`}
+      aria-label={`Open ${match.name} match centre`} key={match.id}>
+      <article className="today-match-card">
+        <header>
+          <span className={`match-status ${match.isLive ? "is-live" : ""}`}>{matchStatusLabel(match)}</span>
+          {match.matchType && <span className="match-type">{match.matchType}</span>}
+        </header>
+        <h3>{match.name}</h3>
+        {match.teams.length > 0 && <p className="match-teams">{match.teams.join(" · ")}</p>}
+        {match.score.length > 0 && <div className="provider-scores">
+          {match.score.map((innings, index) => <div key={`${match.id}-${index}`}>
+            <span>{innings.inning || `Innings ${index + 1}`}</span>
+            <b>{innings.runs ?? "—"}/{innings.wickets ?? "—"}</b>
+            {innings.overs != null && <small>{innings.overs} overs</small>}
+          </div>)}
+        </div>}
+        <footer>
+          <span>{match.venue || (previous ? "Completed match" : "Venue not listed")}</span>
+          <span>{previous && match.date ? displayDate(match.date) : `${displayMatchTime(match.dateTimeGMT)} IST`}</span>
+        </footer>
+        <span className="match-open-hint">{match.isLive ? "Open live match centre" : "View match centre"} <ChevronRight size={15}/></span>
+      </article>
+    </Link>)}
+  </div>;
+}
+
 export default function Home() {
   const [feed, setFeed] = useState(null);
+  const [previousMatches, setPreviousMatches] = useState([]);
+  const [previousError, setPreviousError] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -56,6 +90,15 @@ export default function Home() {
       }
     } catch (requestError) {
       if (active.current) setError(requestError.response?.data?.message || "The real cricket feed could not be reached.");
+    }
+    try {
+      const response = await api.get("/api/matches/provider/previous");
+      if (active.current) {
+        setPreviousMatches(response.data);
+        setPreviousError("");
+      }
+    } catch (requestError) {
+      if (active.current) setPreviousError(requestError.response?.data?.message || "Recent results could not be loaded.");
     } finally {
       if (active.current) {
         setLoading(false);
@@ -73,6 +116,15 @@ export default function Home() {
       clearInterval(timer);
     };
   }, [load]);
+
+  const liveMatches = feed?.matches?.filter(match => match.isLive) || [];
+  const completedToday = feed?.matches?.filter(isCompletedMatch) || [];
+  const upcomingMatches = feed?.matches?.filter(match => !match.isLive && !isCompletedMatch(match)) || [];
+  const resultsById = new Map(previousMatches.map(match => [match.id, match]));
+  completedToday.forEach(match => {
+    if (!resultsById.has(match.id)) resultsById.set(match.id, match);
+  });
+  const recentResults = [...resultsById.values()];
 
   return <main>
     <section className="hero">
@@ -104,30 +156,34 @@ export default function Home() {
           ? "The fixture list is unavailable right now; no unverified matches are shown."
           : `No provider-listed fixtures were found for ${displayDate(feed.date)}.`}
       </div>}
-      {!loading && feed?.matches?.length > 0 && <div className="today-match-grid">
-        {feed.matches.map(match => <Link className="today-match-link" to={`/live/${encodeURIComponent(match.id)}`}
-          aria-label={`Open ${match.name} match centre`} key={match.id}>
-          <article className="today-match-card">
-          <header>
-            <span className={`match-status ${match.isLive ? "is-live" : ""}`}>{matchStatusLabel(match)}</span>
-            {match.matchType && <span className="match-type">{match.matchType}</span>}
-          </header>
-          <h3>{match.name}</h3>
-          {match.teams.length > 0 && <p className="match-teams">{match.teams.join(" · ")}</p>}
-          {match.score.length > 0 && <div className="provider-scores">
-            {match.score.map((innings, index) => <div key={`${match.id}-${index}`}>
-              <span>{innings.inning || `Innings ${index + 1}`}</span>
-              <b>{innings.runs ?? "—"}/{innings.wickets ?? "—"}</b>
-              {innings.overs != null && <small>{innings.overs} overs</small>}
-            </div>)}
-          </div>}
-          <footer>
-            <span>{match.venue || "Venue not listed"}</span>
-            <span>{displayMatchTime(match.dateTimeGMT)} IST</span>
-          </footer>
-          <span className="match-open-hint">{match.isLive ? "Open live match centre" : "View match centre"} <ChevronRight size={15}/></span>
-        </article></Link>)}
-      </div>}
+      <section className="match-subsection" aria-labelledby="live-matches-heading">
+        <header className="today-heading">
+          <div><span className="section-eyebrow">LIVE COVERAGE</span><h2 id="live-matches-heading">Live matches</h2></div>
+          <span className="source-label">{liveMatches.length} live</span>
+        </header>
+        {liveMatches.length > 0
+          ? <MatchGrid matches={liveMatches}/>
+          : <div className="feed-state">No live matches are listed by the provider right now.</div>}
+      </section>
+      <section className="match-subsection" aria-labelledby="upcoming-matches-heading">
+        <header className="today-heading">
+          <div><span className="section-eyebrow">TODAY</span><h2 id="upcoming-matches-heading">Upcoming matches</h2></div>
+          <span className="source-label">{upcomingMatches.length} scheduled</span>
+        </header>
+        {upcomingMatches.length > 0
+          ? <MatchGrid matches={upcomingMatches}/>
+          : <div className="feed-state">No upcoming matches are listed for today.</div>}
+      </section>
+      <section className="match-subsection" aria-labelledby="previous-matches-heading">
+        <header className="today-heading">
+          <div><span className="section-eyebrow">SAVED RESULTS</span><h2 id="previous-matches-heading">Previous matches</h2></div>
+          <span className="source-label">Recent completed matches</span>
+        </header>
+        {previousError && <p className="feed-warning" role="alert">{previousError}</p>}
+        {recentResults.length > 0
+          ? <MatchGrid matches={recentResults} previous/>
+          : <div className="feed-state">Completed matches will appear here as their provider results are saved.</div>}
+      </section>
       {feed?.warning && <p className="feed-warning" role="status">{feed.warning}</p>}
       {feed?.updatedAt && <p className="feed-updated">Provider data updated at {displayUpdateTime(feed.updatedAt)} IST. The score feed refreshes periodically.</p>}
     </section>

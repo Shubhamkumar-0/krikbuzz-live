@@ -75,6 +75,73 @@ test("API, simulator, prediction, chat, and websocket integration", async t => {
       assert.deepEqual(response.body.matches, []);
     });
 
+    await t.test("persists completed provider fixtures for the previous-results section", async () => {
+      const previousKey = process.env.CRICKET_API_KEY;
+      const previousFetch = globalThis.fetch;
+      const matchId = "provider-result-feed-test";
+      process.env.CRICKET_API_KEY = `integration-provider-${Date.now()}`;
+      globalThis.fetch = async input => {
+        const endpoint = new URL(input).pathname.split("/").pop();
+        if (endpoint === "currentMatches") {
+          return Response.json({
+            status: "success",
+            data: [{
+              id: matchId,
+              name: "Thailand vs Uzbekistan",
+              teams: ["Thailand", "Uzbekistan"],
+              status: "Thailand won by 77 runs",
+              matchEnded: true,
+              dateTimeGMT: new Date().toISOString(),
+              score: [{ inning: "Thailand Inning 1", r: 138, w: 7, o: 20 }]
+            }]
+          });
+        }
+        return Response.json({ status: "success", data: [] });
+      };
+
+      try {
+        const response = await request(app).get("/api/matches/today").expect(200);
+        assert.equal(response.body.matches[0].id, matchId);
+        const savedMatch = await Match.findOne({ matchId }).lean();
+        assert.equal(savedMatch.status, "finished");
+        assert.equal(savedMatch.providerDetails.score[0].runs, 138);
+        const previous = await request(app).get("/api/matches/provider/previous").expect(200);
+        assert.ok(previous.body.some(match => match.id === matchId));
+      } finally {
+        globalThis.fetch = previousFetch;
+        if (previousKey === undefined) delete process.env.CRICKET_API_KEY;
+        else process.env.CRICKET_API_KEY = previousKey;
+      }
+    });
+
+    await t.test("keeps saved provider match centres available when live data is unavailable", async () => {
+      const matchId = "archived-provider-match";
+      await Match.create({
+        matchId,
+        name: "Thailand vs Uzbekistan",
+        teams: ["Thailand", "Uzbekistan"],
+        source: "provider",
+        status: "finished",
+        providerDetails: {
+          status: "Thailand won by 77 runs",
+          date: "2026-12-25",
+          score: [{ inning: "Thailand Inning 1", runs: 138, wickets: 7, overs: 20 }],
+          scorecard: [{ inning: "Thailand Inning 1", batting: [], bowling: [] }],
+          scorecardAvailable: true
+        }
+      });
+
+      const response = await request(app).get(`/api/matches/provider/${matchId}`).expect(200);
+      assert.equal(response.body.id, matchId);
+      assert.equal(response.body.isLive, false);
+      assert.equal(response.body.dataFresh, false);
+      assert.equal(response.body.score[0].runs, 138);
+      assert.equal(response.body.scorecardAvailable, true);
+      assert.match(response.body.dataMessage, /saved match details only/i);
+      const previous = await request(app).get("/api/matches/provider/previous").expect(200);
+      assert.ok(previous.body.some(match => match.id === matchId && match.score[0].runs === 138));
+    });
+
     await t.test("health and authentication contract", async () => {
       assert.deepEqual((await request(app).get("/api/health")).body, { status: "ok" });
       const signup = await request(app).post("/api/auth/signup").send({

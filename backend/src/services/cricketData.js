@@ -1,7 +1,7 @@
 const API_BASE = "https://api.cricapi.com/v1";
 const CURRENT_TTL_MS = 5 * 60 * 1000;
 const SCHEDULE_TTL_MS = 6 * 60 * 60 * 1000;
-const SCHEDULE_ERROR_TTL_MS = 15 * 60 * 1000;
+const PROVIDER_ERROR_TTL_MS = 15 * 60 * 1000;
 const MATCH_DETAIL_TTL_MS = 5 * 60 * 1000;
 const SCHEDULE_OFFSETS = [0, 25, 50, 75];
 
@@ -30,18 +30,22 @@ function matchDate(match) {
   return typeof match.date === "string" ? match.date.slice(0, 10) : null;
 }
 
+export function isCompletedMatchStatus(status) {
+  return /\b(?:won|draw|tied|tie|abandoned|cancelled|completed|ended|finished|result)\b/i.test(String(status || ""));
+}
+
 function cached(kind, apiKey, ttl, loader) {
   const cache = kind === "current" ? currentCache : scheduleCache;
   if (cache?.apiKey === apiKey && cache.expiresAt > Date.now()) return cache.value;
   const entry = { apiKey, expiresAt: Date.now() + ttl, value: null };
   entry.value = loader().then(data => {
     entry.value = data;
-    const cacheTtl = kind === "schedule" && data.warning ? SCHEDULE_ERROR_TTL_MS : ttl;
+    const cacheTtl = kind === "schedule" && data.warning ? PROVIDER_ERROR_TTL_MS : ttl;
     entry.expiresAt = Date.now() + cacheTtl;
     return data;
   }).catch(error => {
-    if (kind === "current" && currentCache === entry) currentCache = null;
-    if (kind === "schedule" && scheduleCache === entry) entry.expiresAt = Date.now() + SCHEDULE_ERROR_TTL_MS;
+    if (kind === "current" && currentCache === entry) entry.expiresAt = Date.now() + PROVIDER_ERROR_TTL_MS;
+    if (kind === "schedule" && scheduleCache === entry) entry.expiresAt = Date.now() + PROVIDER_ERROR_TTL_MS;
     throw error;
   });
   if (kind === "current") currentCache = entry;
@@ -74,8 +78,9 @@ async function fetchEndpoint(endpoint, apiKey, offset, fetchImpl) {
 function isLiveMatch(match, fromCurrentMatches) {
   if (match.matchEnded) return false;
   const status = String(match.status || "").toLowerCase();
-  if (/\b(?:won|draw|abandoned|cancelled|completed|result)\b/.test(status)) return false;
+  if (isCompletedMatchStatus(status)) return false;
   if (match.matchStarted === true) return true;
+  if (/\b(?:in progress|live|innings break|stumps)\b/.test(status)) return true;
   return fromCurrentMatches && !/\b(?:not started|upcoming|scheduled|toss|starts at)\b/.test(status);
 }
 
@@ -104,18 +109,26 @@ function normalizeMatch(match, fromCurrentMatches) {
 
 export async function getLiveMatchDetails(id, { apiKey = process.env.CRICKET_API_KEY, now = new Date(), fetchImpl = fetch } = {}) {
   const key = typeof apiKey === "string" ? apiKey.trim() : "";
-  const feed = await getTodaysMatches({ apiKey: key, now, fetchImpl });
-  if (!feed.configured) return null;
-  const match = feed.matches.find(item => item.id === id);
-  if (!match) return null;
+  if (!key) return null;
 
   const cacheKey = `${key}:${id}`;
   const cachedDetails = matchDetailCache.get(cacheKey);
   if (cachedDetails?.expiresAt > Date.now()) return cachedDetails.value;
 
+  const feed = await getTodaysMatches({ apiKey: key, now, fetchImpl });
+  if (!feed.configured) return null;
+  let match = feed.matches.find(item => item.id === id);
+  if (!match) {
+    const data = await fetchProviderData("match_info", key, { offset: 0, id }, fetchImpl);
+    if (Array.isArray(data)) throw new Error("Cricket data provider returned invalid match details");
+    if (data.id && String(data.id) !== id) return null;
+    match = normalizeMatch({ ...data, id: data.id || id }, false);
+  }
+  if (!match) return null;
+
   const details = {
     ...match,
-    updatedAt: feed.updatedAt,
+    updatedAt: feed.updatedAt || new Date().toISOString(),
     scorecard: [],
     scorecardAvailable: false,
     scorecardMessage: match.fantasyEnabled
@@ -160,8 +173,13 @@ export async function getTodaysMatches({ apiKey = process.env.CRICKET_API_KEY, n
     })),
     cached("schedule", key, SCHEDULE_TTL_MS, async () => {
       try {
-        const pages = await Promise.all(SCHEDULE_OFFSETS.map(offset => fetchEndpoint("matches", key, offset, fetchImpl)));
-        return { matches: pages.flat() };
+        const matches = [];
+        for (const offset of SCHEDULE_OFFSETS) {
+          const page = await fetchEndpoint("matches", key, offset, fetchImpl);
+          matches.push(...page);
+          if (page.length < 25) break;
+        }
+        return { matches };
       } catch (error) {
         console.error("Cricket schedule lookup failed:", error.message);
         return { matches: [], warning: true };

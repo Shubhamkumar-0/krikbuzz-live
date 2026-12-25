@@ -30,7 +30,7 @@ The Vite frontend is a React single-page application. `frontend/src/main.jsx` mo
 
 | Module | Responsibility |
 | --- | --- |
-| `frontend/src/pages/Home.jsx` | Fetches today's provider fixtures, refreshes the feed every 60 seconds, and distinguishes live, scheduled, configured, empty, stale-data, and error states. Fixture cards link to their provider match centre; the demo remains separate. |
+| `frontend/src/pages/Home.jsx` | Fetches today's provider fixtures and saved results, refreshes every 60 seconds, and separates live, upcoming, and completed matches. Cards link to their provider match centre; the demo remains separate. |
 | `frontend/src/pages/LiveMatchPage.jsx` | Displays real provider scores and an available scorecard, keeps a per-provider-match chat history/socket room, and explains when scorecard or ball-by-ball coverage is unavailable. |
 | `frontend/src/pages/MatchPage.jsx` | Loads match details, paginated delivery history, and leaderboard before opening a Socket.IO connection. Orders/de-duplicates deliveries by sequence, recovers gaps through the balls API, and renders commentary, chat, predictions, and Ask the Match. |
 | `frontend/src/pages/AuthPage.jsx` | Submits login/signup requests and redirects authenticated fans to the demo match. |
@@ -39,14 +39,14 @@ The Vite frontend is a React single-page application. `frontend/src/main.jsx` mo
 | `frontend/src/services/api.js` | Creates the Axios client and attaches the stored bearer token to API requests. |
 | `frontend/src/styles.css` | Defines the shared responsive visual system, accessible focus treatment, and page/component states. |
 
-The home page uses the real-fixture summary endpoint; its refresh cycle does not create or simulate balls. A fixture opens `/live/:id`, which requests the provider match detail and scorecard from the backend. The backend only requests a detailed scorecard for fixtures marked `fantasyEnabled`; unavailable plan coverage is returned as an explicit page state. Opening a provider match registers its provider ID as a `source: provider` Match so persisted chat and the existing Socket.IO room can be reused. No `Ball` records or simulator events are created for provider matches.
+The home page uses the real-fixture summary endpoint; its refresh cycle saves provider snapshots but does not create or simulate balls. Completed provider snapshots are listed separately from live and upcoming fixtures. A fixture opens `/live/:id`, which resolves the provider match by ID and requests its scorecard. The backend only requests a detailed scorecard for fixtures marked `fantasyEnabled`; unavailable plan coverage is returned as an explicit page state. Provider Match documents preserve match details for recent results and establish persisted chat rooms. No `Ball` records or simulator events are created for provider matches.
 
 Provider live-match chat loads the latest 50 persisted messages and subscribes to that match's Socket.IO room. Authentication and moderation gates remain enforced by the backend. Real-match predictions are explicitly blocked until verified provider ball-by-ball data is supported; the provider's current Fantasy Ball-By-Ball API is not used. The interactive `/match/demo` page remains backed by stored simulator deliveries and keeps its scored predictions separate.
 
 ## Data model
 
 - **User:** name, normalized unique email, bcrypt password hash, role (`fan` or `admin`). Password hashes are excluded from normal queries.
-- **Match:** unique `matchId`, source (`demo` or `provider`), team names, current innings, status, and per-innings score totals. Provider Match documents establish a valid chat room; authoritative real scores remain in the provider response.
+- **Match:** unique `matchId`, source (`demo` or `provider`), team names, current innings, status, and per-innings score totals. Provider Match documents also save the latest provider summary and available scorecard for completed results and offline fallback.
 - **Ball:** match ID, innings, match-global sequence, over/ball notation, batter runs, extras/type, wicket, legality, and commentary. A unique `{matchId, seq}` index prevents duplicate sequence numbers.
 - **Prediction:** user, match, innings, over, one of `0-5`, `6-10`, `11+`, score, and scored flag. A unique `{userId, matchId, innings, over}` index enforces one prediction per user per over.
 - **ChatMessage:** user, match, text, moderation state, and timestamps.
@@ -66,8 +66,9 @@ REST ball recovery uses the same exclusive `since` cursor and returns up to 1,00
 ## Today's real fixture feed
 
 - `GET /api/matches/today` calls CricketData.org's `currentMatches` and `matches` endpoints, filters provider fixtures to the current India Standard Time date, and returns normalized match summaries.
+- Each successful feed refresh persists its provider fixtures to MongoDB. `GET /api/matches/provider/previous` returns the 20 most recently saved completed results; the home page displays these separately from live and upcoming fixtures.
 - Current scores are cached in-process for five minutes. The first four schedule pages (up to 100 results) are cached for six hours; provider failures are surfaced rather than replaced with demo data.
-- `/api/matches/provider/:id` returns a fixture summary plus the detailed scorecard when the match advertises Fantasy API coverage. Scorecard responses are cached for five minutes to limit provider requests.
+- `/api/matches/provider/:id` resolves IDs through CricketData.org's `match_info` endpoint even after a fixture leaves today's feed, then returns the detailed scorecard when the match advertises Fantasy API coverage. Saved details remain available during provider outages; stale scores are not labeled live.
 - Provider score snapshots are display-only and are not inserted as `Ball` documents. Real match chat uses the provider ID; the demo simulator remains the only source of synthetic ball events and scored predictions.
 - This provider integration does not promise ball-by-ball coverage; that depends on the provider's plan and endpoint access.
 
