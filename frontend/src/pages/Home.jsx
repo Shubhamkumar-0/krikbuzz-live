@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Activity, MessageCircle, Radio, Trophy, Users } from "lucide-react";
+import { Activity, ChevronRight, MessageCircle, Radio, Trophy, Users } from "lucide-react";
 import api from "../services/api";
 
 function displayDate(date) {
@@ -105,7 +105,9 @@ export default function Home() {
           : `No provider-listed fixtures were found for ${displayDate(feed.date)}.`}
       </div>}
       {!loading && feed?.matches?.length > 0 && <div className="today-match-grid">
-        {feed.matches.map(match => <article className="today-match-card" key={match.id}>
+        {feed.matches.map(match => <Link className="today-match-link" to={`/live/${encodeURIComponent(match.id)}`}
+          aria-label={`Open ${match.name} match centre`} key={match.id}>
+          <article className="today-match-card">
           <header>
             <span className={`match-status ${match.isLive ? "is-live" : ""}`}>{matchStatusLabel(match)}</span>
             {match.matchType && <span className="match-type">{match.matchType}</span>}
@@ -123,7 +125,8 @@ export default function Home() {
             <span>{match.venue || "Venue not listed"}</span>
             <span>{displayMatchTime(match.dateTimeGMT)} IST</span>
           </footer>
-        </article>)}
+          <span className="match-open-hint">{match.isLive ? "Open live match centre" : "View match centre"} <ChevronRight size={15}/></span>
+        </article></Link>)}
       </div>}
       {feed?.warning && <p className="feed-warning" role="status">{feed.warning}</p>}
       {feed?.updatedAt && <p className="feed-updated">Provider data updated at {displayUpdateTime(feed.updatedAt)} IST. The score feed refreshes periodically.</p>}

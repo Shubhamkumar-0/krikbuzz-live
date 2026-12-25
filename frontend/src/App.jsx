@@ -4,6 +4,7 @@ import { useAuth } from "./context/AuthContext";
 import Home from "./pages/Home";
 import AuthPage from "./pages/AuthPage";
 import MatchPage from "./pages/MatchPage";
+import LiveMatchPage from "./pages/LiveMatchPage";
 import AdminPage from "./pages/AdminPage";
 
 function Layout({ children }) {
@@ -36,6 +37,7 @@ export default function App() {
     <Route path="/login" element={<AuthPage mode="login"/>}/>
     <Route path="/signup" element={<AuthPage mode="signup"/>}/>
     <Route path="/match/:id" element={<MatchPage/>}/>
+    <Route path="/live/:id" element={<LiveMatchPage/>}/>
     <Route path="/admin" element={<Protected admin><AdminPage/></Protected>}/>
   </Routes></Layout>;
 }

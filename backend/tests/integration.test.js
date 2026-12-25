@@ -16,10 +16,10 @@ import { bucketRuns, calculateScore, predictionPoints } from "../src/utils/scori
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-async function connectFan(url, since) {
+async function connectFan(url, since, matchId = "demo") {
   const client = connectSocket(url, {
     path: "/ws",
-    query: { matchId: "demo", since: String(since) },
+    query: { matchId, since: String(since) },
     transports: ["websocket"],
     reconnection: false,
     timeout: 5000
@@ -156,6 +156,16 @@ test("API, simulator, prediction, chat, and websocket integration", async t => {
         }).expect(201);
         accounts.push(response.body);
       }
+      await Match.create({
+        matchId: "real-provider-match",
+        name: "Real Provider Match",
+        teams: ["India", "Australia"],
+        source: "provider"
+      });
+      await request(app).post("/api/matches/real-provider-match/predictions")
+        .set("Authorization", `Bearer ${accounts[0].token}`)
+        .send({ innings: 1, over: 1, bucket: "0-5" }).expect(423);
+
       const buckets = ["0-5", "6-10", "11+"];
       for (let index = 0; index < accounts.length; index += 1) {
         const payload = { innings: 1, over: 1, bucket: buckets[index] };
@@ -224,6 +234,10 @@ test("API, simulator, prediction, chat, and websocket integration", async t => {
         await request(app).post("/api/matches/demo/chat")
           .set("Authorization", `Bearer ${token}`).send({ text: `Message ${index + 1}` }).expect(201);
       }
+      const history = await request(app).get("/api/matches/demo/chat").expect(200);
+      assert.equal(history.body.length, 5);
+      assert.equal(history.body[0].text, "Message 1");
+      assert.equal(history.body[0].name, "Fan One");
       await request(app).post("/api/matches/demo/chat")
         .set("Authorization", `Bearer ${token}`).send({ text: "One more message" }).expect(429);
       const abusive = await request(app).post("/api/auth/signup").send({
@@ -245,6 +259,18 @@ test("API, simulator, prediction, chat, and websocket integration", async t => {
       assert.equal((await incomingChat).id, sentMessage.body.id);
       fanSocket.disconnect();
       clients.splice(clients.indexOf(fanSocket), 1);
+
+      const providerFan = await connectFan(baseUrl, 0, "real-provider-match");
+      clients.push(providerFan);
+      const providerChat = waitForEvent(providerFan, "chat");
+      const providerMessage = await request(app).post("/api/matches/real-provider-match/chat")
+        .set("Authorization", `Bearer ${realtimeUser.body.token}`)
+        .send({ text: "Real match room message" }).expect(201);
+      assert.equal((await providerChat).id, providerMessage.body.id);
+      const providerHistory = await request(app).get("/api/matches/real-provider-match/chat").expect(200);
+      assert.equal(providerHistory.body[0].text, "Real match room message");
+      providerFan.disconnect();
+      clients.splice(clients.indexOf(providerFan), 1);
     });
 
     await t.test("broadcasts to 50 fans and replays every missed ball in order", async () => {

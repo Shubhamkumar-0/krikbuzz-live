@@ -81,6 +81,27 @@ With `CRICKET_API_KEY` configured, the response is:
 
 Without a key it returns `{"configured":false,"source":"CricketData.org","date":"<India date>","matches":[]}`. A temporary current-score provider failure returns `503`; if only the schedule lookup fails, the response includes a `warning` and any available current matches. Current-score requests are cached for five minutes and schedule pages for six hours to respect provider quotas. Provider plan and coverage determine which fixtures and scores are available; this endpoint does not provide ball-by-ball events.
 
+### Provider match centre
+
+`GET /api/matches/provider/:id`
+
+Use the provider match ID returned by `/api/matches/today`. The response contains the provider's match summary and, when that match is marked `fantasyEnabled` and the API plan permits it, a detailed scorecard:
+
+```json
+{
+  "id": "<provider-match-id>",
+  "name": "India vs Australia",
+  "isLive": true,
+  "score": [{"inning":"India Inning 1","runs":142,"wickets":3,"overs":16.2}],
+  "fantasyEnabled": true,
+  "scorecardAvailable": true,
+  "scorecard": [{"inning":"India Inning 1","batting":[],"bowling":[]}],
+  "predictionAvailable": false
+}
+```
+
+Detailed scorecards depend on CricketData.org match coverage and plan access. When unavailable, `scorecardAvailable` is `false` and `scorecardMessage` explains the limitation; provider-reported summary scores remain available. Opening the provider match centre registers that provider ID for its own persisted chat room. It never creates simulated balls. Scored predictions remain disabled until verified provider ball-by-ball data is available.
+
 ### Match detail
 
 `GET /api/matches/:id`
@@ -116,6 +137,7 @@ Allowed buckets: `0-5`, `6-10`, and `11+`. Response (`201`):
 ```
 
 The authenticated user may submit once for the upcoming over. Duplicate prediction returns `409`; closed or locked over returns `423`.
+For provider matches, this endpoint returns `423` until verified provider ball-by-ball data is available; it never scores predictions from simulated balls.
 
 ### Leaderboard
 
@@ -144,6 +166,18 @@ Response (`201`):
 ```
 
 The per-user rate limit is five messages per ten seconds. Obvious abusive content is rejected with `422`; an unavailable configured AI moderation provider returns `503`. Approved messages are persisted and emitted to the match room as a `chat` event.
+
+### Recent chat history
+
+`GET /api/matches/:id/chat`
+
+Returns up to 50 most recent persisted messages in chronological order:
+
+```json
+[{"id":"<message-id>","text":"What a delivery!","name":"Fan Name","timestamp":"<ISO date>"}]
+```
+
+The same endpoint serves demo and provider match rooms. Posting still requires a bearer token.
 
 ### Ask the Match
 

@@ -2,10 +2,12 @@ const API_BASE = "https://api.cricapi.com/v1";
 const CURRENT_TTL_MS = 5 * 60 * 1000;
 const SCHEDULE_TTL_MS = 6 * 60 * 60 * 1000;
 const SCHEDULE_ERROR_TTL_MS = 15 * 60 * 1000;
+const MATCH_DETAIL_TTL_MS = 5 * 60 * 1000;
 const SCHEDULE_OFFSETS = [0, 25, 50, 75];
 
 let currentCache;
 let scheduleCache;
+const matchDetailCache = new Map();
 
 function indiaDate(date) {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -47,17 +49,26 @@ function cached(kind, apiKey, ttl, loader) {
   return entry.value;
 }
 
-async function fetchEndpoint(endpoint, apiKey, offset, fetchImpl) {
+async function fetchProviderData(endpoint, apiKey, params, fetchImpl) {
   const url = new URL(`${API_BASE}/${endpoint}`);
   url.searchParams.set("apikey", apiKey);
-  url.searchParams.set("offset", String(offset));
+  for (const [name, value] of Object.entries(params)) url.searchParams.set(name, String(value));
   const response = await fetchImpl(url, { signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw new Error(`Cricket data provider returned HTTP ${response.status}`);
   const payload = await response.json();
-  if (payload.status !== "success" || !Array.isArray(payload.data)) {
-    throw new Error("Cricket data provider returned an invalid response");
+  if (payload.status !== "success" || !payload.data || typeof payload.data !== "object") {
+    const providerReason = [payload.reason, payload.message, payload.error]
+      .find(value => typeof value === "string" && value.trim());
+    const safeReason = providerReason?.replaceAll(apiKey, "[redacted]").slice(0, 200);
+    throw new Error(`Cricket data provider returned an invalid response${safeReason ? `: ${safeReason}` : ""}`);
   }
   return payload.data;
+}
+
+async function fetchEndpoint(endpoint, apiKey, offset, fetchImpl) {
+  const data = await fetchProviderData(endpoint, apiKey, { offset }, fetchImpl);
+  if (!Array.isArray(data)) throw new Error("Cricket data provider returned an invalid response");
+  return data;
 }
 
 function isLiveMatch(match, fromCurrentMatches) {
@@ -81,6 +92,7 @@ function normalizeMatch(match, fromCurrentMatches) {
     venue: match.venue || null,
     date: matchDate(match),
     dateTimeGMT: match.dateTimeGMT || null,
+    fantasyEnabled: match.fantasyEnabled === true,
     score: Array.isArray(match.score) ? match.score.map(innings => ({
       inning: innings.inning || null,
       runs: scoreValue(innings.r),
@@ -88,6 +100,52 @@ function normalizeMatch(match, fromCurrentMatches) {
       overs: scoreValue(innings.o)
     })) : []
   };
+}
+
+export async function getLiveMatchDetails(id, { apiKey = process.env.CRICKET_API_KEY, now = new Date(), fetchImpl = fetch } = {}) {
+  const key = typeof apiKey === "string" ? apiKey.trim() : "";
+  const feed = await getTodaysMatches({ apiKey: key, now, fetchImpl });
+  if (!feed.configured) return null;
+  const match = feed.matches.find(item => item.id === id);
+  if (!match) return null;
+
+  const cacheKey = `${key}:${id}`;
+  const cachedDetails = matchDetailCache.get(cacheKey);
+  if (cachedDetails?.expiresAt > Date.now()) return cachedDetails.value;
+
+  const details = {
+    ...match,
+    updatedAt: feed.updatedAt,
+    scorecard: [],
+    scorecardAvailable: false,
+    scorecardMessage: match.fantasyEnabled
+      ? "The detailed scorecard is not available right now."
+      : "Detailed scorecards are not available for this match on the current provider plan.",
+    predictionAvailable: false,
+    predictionMessage: "Predictions and points are disabled until verified provider ball-by-ball data is available."
+  };
+
+  if (match.fantasyEnabled) {
+    try {
+      const data = await fetchProviderData("match_scorecard", key, { offset: 0, id }, fetchImpl);
+      if (!Array.isArray(data.scorecard)) throw new Error("The provider did not return a scorecard for this match.");
+      details.scorecard = data.scorecard;
+      details.scorecardAvailable = data.scorecard.length > 0;
+      details.scorecardMessage = data.scorecard.length > 0
+        ? ""
+        : "The provider has not published innings scorecard data yet.";
+    } catch (error) {
+      console.error(`Scorecard lookup failed for provider match ${id}:`, error.message);
+      details.scorecardMessage = "The provider could not supply this match's detailed scorecard. Check scorecard access in your provider plan.";
+    }
+  }
+
+  if (matchDetailCache.size > 100) {
+    const oldestKey = matchDetailCache.keys().next().value;
+    if (oldestKey) matchDetailCache.delete(oldestKey);
+  }
+  matchDetailCache.set(cacheKey, { value: details, expiresAt: Date.now() + MATCH_DETAIL_TTL_MS });
+  return details;
 }
 
 export async function getTodaysMatches({ apiKey = process.env.CRICKET_API_KEY, now = new Date(), fetchImpl = fetch } = {}) {
@@ -123,7 +181,11 @@ export async function getTodaysMatches({ apiKey = process.env.CRICKET_API_KEY, n
     if (match?.id) byId.set(String(match.id), { match, fromCurrentMatches: false });
   }
   for (const match of currentSnapshot.matches) {
-    if (match?.id) byId.set(String(match.id), { match, fromCurrentMatches: true });
+    if (match?.id) {
+      const id = String(match.id);
+      const scheduledMatch = byId.get(id)?.match || {};
+      byId.set(id, { match: { ...scheduledMatch, ...match }, fromCurrentMatches: true });
+    }
   }
 
   const matches = [...byId.values()]

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { authRequired, adminRequired } from "../middleware/auth.js";
 import { signup, login } from "../controllers/authController.js";
-import { listMatches, getMatch, getBalls, predict, leaderboard, postChat, askMatch } from "../controllers/matchController.js";
+import { listMatches, getMatch, getProviderMatch, getBalls, predict, leaderboard, chatHistory, postChat, askMatch } from "../controllers/matchController.js";
 import { getTodaysMatches } from "../services/cricketData.js";
 
 const asyncHandler = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -20,10 +20,12 @@ export default function routes(simulateMatch) {
       res.status(503).json({ message: "Today's cricket feed is temporarily unavailable." });
     }
   }));
+  router.get("/matches/provider/:id", asyncHandler(getProviderMatch));
   router.get("/matches/:id", asyncHandler(getMatch));
   router.get("/matches/:id/balls", asyncHandler(getBalls));
   router.post("/matches/:id/predictions", authRequired, asyncHandler(predict));
   router.get("/matches/:id/leaderboard", asyncHandler(leaderboard));
+  router.get("/matches/:id/chat", asyncHandler(chatHistory));
   router.post("/matches/:id/chat", authRequired, asyncHandler(postChat));
   router.post("/matches/:id/ask", asyncHandler(askMatch));
   router.post("/matches/:id/simulate", authRequired, adminRequired, asyncHandler(async (req, res) => {

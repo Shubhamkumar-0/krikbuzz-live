@@ -5,6 +5,7 @@ import ChatMessage from "../models/ChatMessage.js";
 import User from "../models/User.js";
 import { calculateScore } from "../utils/scoring.js";
 import { generateBallCommentary, generateGroundedAnswer, moderateText } from "../services/ai.js";
+import { getLiveMatchDetails } from "../services/cricketData.js";
 
 export async function listMatches(req, res) {
   res.json(await Match.find().sort({ createdAt: -1 }));
@@ -16,6 +17,30 @@ export async function getMatch(req, res) {
   const balls = await Ball.find({ matchId: match.matchId }).sort({ seq: -1 }).limit(12);
   const inningsBalls = await Ball.find({ matchId: match.matchId, innings: match.currentInnings });
   res.json({ ...match.toObject(), score: calculateScore(inningsBalls), recentBalls: balls.reverse() });
+}
+
+export async function getProviderMatch(req, res) {
+  let details;
+  try {
+    details = await getLiveMatchDetails(req.params.id);
+  } catch (error) {
+    console.error("Provider match details are unavailable:", error.message);
+    return res.status(503).json({ message: "Provider match details are temporarily unavailable." });
+  }
+  if (!details) return res.status(404).json({ message: "Provider match not found in today's fixtures" });
+  const status = details.isLive ? "live" : /\b(?:won|draw|abandoned|cancelled|completed|result)\b/i.test(details.status)
+    ? "finished"
+    : "scheduled";
+  await Match.findOneAndUpdate({ matchId: details.id }, {
+    $set: {
+      name: details.name,
+      teams: details.teams,
+      source: "provider",
+      status,
+      currentInnings: Math.max(details.score.length, 1)
+    }
+  }, { upsert: true, runValidators: true, setDefaultsOnInsert: true });
+  res.json(details);
 }
 
 export async function getBalls(req, res) {
@@ -33,6 +58,9 @@ export async function predict(req, res) {
   }
   const match = await Match.findOne({ matchId: req.params.id });
   if (!match) return res.status(404).json({ message: "Match not found" });
+  if (match.source === "provider") {
+    return res.status(423).json({ message: "Predictions require verified provider ball-by-ball data, which is unavailable for this match." });
+  }
   if (innings !== match.currentInnings) return res.status(400).json({ message: "Predictions are only available for the current innings" });
   const legalBalls = await Ball.countDocuments({ matchId: match.matchId, innings, legal: true });
   const currentOver = Math.floor(legalBalls / 6) + 1;
@@ -58,6 +86,22 @@ export async function leaderboard(req, res) {
   const users = await User.find({ _id: { $in: rows.map(r => r._id) } }).select("name");
   const names = new Map(users.map(u => [String(u._id), u.name]));
   res.json(rows.map(r => ({ name: names.get(String(r._id)) || "Fan", points: r.points })));
+}
+
+export async function chatHistory(req, res) {
+  const matchExists = await Match.exists({ matchId: req.params.id });
+  if (!matchExists) return res.status(404).json({ message: "Match not found" });
+  const messages = await ChatMessage.find({ matchId: req.params.id })
+    .sort({ createdAt: -1 })
+    .limit(50)
+    .populate("userId", "name")
+    .lean();
+  res.json(messages.reverse().map(message => ({
+    id: message._id,
+    text: message.text,
+    name: message.userId?.name || "Fan",
+    timestamp: message.createdAt
+  })));
 }
 
 const chatWindows = new Map();

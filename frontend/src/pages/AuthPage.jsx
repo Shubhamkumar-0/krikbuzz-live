@@ -17,7 +17,11 @@ export default function AuthPage({ mode }) {
       const { data } = await api.post(`/api/auth/${signup ? "signup" : "login"}`, form);
       auth.login(data.token, data.user);
       navigate("/match/demo");
-    } catch (e) { setError(e.response?.data?.message || "Unable to continue"); }
+    } catch (e) {
+      setError(e.response?.data?.message ||
+        (e.request ? "Could not reach the backend. Make sure the server is running, then try again." :
+          e.message || "Unable to continue"));
+    }
     finally { setLoading(false); }
   }
   return <main className="auth-page"><form className="auth-card" onSubmit={submit} aria-busy={loading}>

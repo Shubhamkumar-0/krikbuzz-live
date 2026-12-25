@@ -15,8 +15,9 @@ const matchSchema = new mongoose.Schema({
   matchId: { type: String, required: true, unique: true },
   name: { type: String, default: "India vs Australia" },
   teams: { type: [String], required: true },
+  source: { type: String, enum: ["demo", "provider"], default: "demo" },
   innings: { type: [inningsSchema], default: [] },
-  status: { type: String, enum: ["live", "innings-break", "finished"], default: "live" },
+  status: { type: String, enum: ["live", "innings-break", "finished", "scheduled"], default: "live" },
   currentInnings: { type: Number, default: 1 }
 }, { timestamps: true });
 
