@@ -24,6 +24,22 @@
 
 The provider adapter runs on the backend only. Its API key is never sent to the browser.
 
+## Frontend application
+
+The Vite frontend is a React single-page application. `frontend/src/main.jsx` mounts the app inside `BrowserRouter` and `AuthProvider`; `frontend/src/App.jsx` supplies the shared navigation, route table, and client-side admin guard.
+
+| Module | Responsibility |
+| --- | --- |
+| `frontend/src/pages/Home.jsx` | Fetches today's provider fixtures, refreshes the feed every 60 seconds, and distinguishes live, scheduled, configured, empty, stale-data, and error states. Links to the explicitly synthetic demo. |
+| `frontend/src/pages/MatchPage.jsx` | Loads match details, paginated delivery history, and leaderboard before opening a Socket.IO connection. Orders/de-duplicates deliveries by sequence, recovers gaps through the balls API, and renders commentary, chat, predictions, and Ask the Match. |
+| `frontend/src/pages/AuthPage.jsx` | Submits login/signup requests and redirects authenticated fans to the demo match. |
+| `frontend/src/pages/AdminPage.jsx` | Exposes the manual simulator trigger to admins; the API independently enforces the role. |
+| `frontend/src/context/AuthContext.jsx` | Stores the current user and JWT in browser local storage and provides login/logout actions. |
+| `frontend/src/services/api.js` | Creates the Axios client and attaches the stored bearer token to API requests. |
+| `frontend/src/styles.css` | Defines the shared responsive visual system, accessible focus treatment, and page/component states. |
+
+The home page uses only the real-fixture summary endpoint; its refresh cycle does not create or simulate balls. The match centre instead loads stored demo data and subscribes to `/ws`. On initial load it requests all ball pages before connecting with the latest sequence cursor, then uses sequence-aware replay/reconnection to avoid skipped or duplicated deliveries. Authentication gates fan chat and predictions; route guards improve navigation UX but are not a replacement for backend authorization.
+
 ## Data model
 
 - **User:** name, normalized unique email, bcrypt password hash, role (`fan` or `admin`). Password hashes are excluded from normal queries.

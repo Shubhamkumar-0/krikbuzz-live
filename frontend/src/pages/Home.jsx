@@ -32,6 +32,12 @@ function displayMatchTime(value) {
   }).format(date);
 }
 
+function matchStatusLabel(match) {
+  if (match.isLive) return "LIVE";
+  if (/^match starts at\b/i.test(match.status || "")) return "SCHEDULED";
+  return match.status || "Scheduled";
+}
+
 export default function Home() {
   const [feed, setFeed] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -101,7 +107,7 @@ export default function Home() {
       {!loading && feed?.matches?.length > 0 && <div className="today-match-grid">
         {feed.matches.map(match => <article className="today-match-card" key={match.id}>
           <header>
-            <span className={`match-status ${match.isLive ? "is-live" : ""}`}>{match.isLive ? "LIVE" : match.status}</span>
+            <span className={`match-status ${match.isLive ? "is-live" : ""}`}>{matchStatusLabel(match)}</span>
             {match.matchType && <span className="match-type">{match.matchType}</span>}
           </header>
           <h3>{match.name}</h3>

@@ -15,9 +15,22 @@ Krikbuzz Live is a mobile-first live cricket match centre for the Accio Job Roun
 | Ask the Match | Implemented with answers derived from stored delivery data. Optional AI can select only from fact-checked answer strings; unsupported questions receive an explicit refusal. |
 | Demo simulator | Implemented for match ID `demo`; the server generates and persists a ball every three seconds. |
 | Today's real fixtures and scores | Implemented as a separate CricketData.org feed. Real provider scores are never replaced by simulator data; an API key is required. |
-| UI and accessibility | Implemented; responsive match centre, loading/error/empty states, keyboard-focus styling, labels, and live status announcements. |
+| UI and accessibility | Implemented; responsive match centre, consistent forest-green visual system, match cards, loading/error/empty states, keyboard-focus styling, labels, and live status announcements. |
 
 The simulator currently models the first innings of the demo match. The chat API does not expose historical chat retrieval, so the chat panel displays messages received during the current connection. The provider integration displays fixture and score summaries only; ball-by-ball Accio functionality remains on the clearly labeled synthetic demo match.
+
+## Frontend screens
+
+The React single-page app uses React Router and a shared header/authentication context:
+
+| Route | Screen | Behavior |
+| --- | --- | --- |
+| `/` | Today's matches | Loads provider-reported fixtures, refreshes periodically, and presents explicit loading, configuration, empty, and retryable error states. Links separately to the synthetic demo. |
+| `/match/:id` | Match centre | Loads match, delivery history, and leaderboard; reconnects to Socket.IO for ordered live commentary, predictions, chat, and Ask the Match. |
+| `/login`, `/signup` | Authentication | Signs in or creates a fan account, stores the returned JWT/user in browser local storage, and opens the demo match. |
+| `/admin` | Admin controls | Protected in the frontend and server; lets admins manually generate a demo delivery. |
+
+The interface is built from responsive CSS in `frontend/src/styles.css`, with shared app routing in `frontend/src/App.jsx` and page-specific views in `frontend/src/pages/`. `frontend/src/context/AuthContext.jsx` owns the browser session; `frontend/src/services/api.js` attaches the stored bearer token to API requests. Real fixtures are deliberately kept separate from the simulated match experience.
 
 ## Requirements
 
@@ -94,7 +107,7 @@ npm run build
 ## API and architecture
 
 - [API.md](./API.md) documents the required endpoint paths, payloads, response shapes, and Socket.IO event protocol.
-- [ARCHITECTURE.md](./ARCHITECTURE.md) documents the component diagram, data model, decisions, and scale trade-offs.
+- [ARCHITECTURE.md](./ARCHITECTURE.md) documents the frontend routes and live-data lifecycle, component/system diagram, data model, decisions, and scale trade-offs.
 
 ## AI usage log
 
