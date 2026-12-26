@@ -90,11 +90,11 @@ For a detailed technical explanation, read [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 ### Home Page
 
-![Krikbuzz Live home page](./docs/screenshots/home.png)
+![Krikbuzz Live home page](./docs/screenshots/home-desktop.png)
 
 ### Live Match Centre
 
-![Krikbuzz Live match centre](./docs/screenshots/match-centre.png)
+![Krikbuzz Live match centre](./docs/screenshots/match-centre-desktop.png)
 
 ## Main Features
 
