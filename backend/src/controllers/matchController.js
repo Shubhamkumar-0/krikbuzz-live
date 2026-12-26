@@ -3,7 +3,7 @@ import Ball from "../models/Ball.js";
 import Prediction from "../models/Prediction.js";
 import ChatMessage from "../models/ChatMessage.js";
 import User from "../models/User.js";
-import { calculateScore } from "../utils/scoring.js";
+import { bucketRuns, calculateScore } from "../utils/scoring.js";
 import { generateBallCommentary, generateGroundedAnswer, moderateText } from "../services/ai.js";
 import PredictionWindow from "../models/PredictionWindow.js";
 import {
@@ -143,6 +143,61 @@ export async function predict(req, res) {
 export async function myPrediction(req, res) {
   const match = await Match.findOne({ matchId: req.params.id });
   if (!match) return res.status(404).json({ message: "Match not found" });
+  const predictions = await Prediction.find({
+    userId: req.user._id,
+    matchId: match.matchId,
+    cycle: match.cycle
+  }).sort({ innings: -1, over: -1 }).lean();
+
+  const scoredTargets = predictions
+    .filter(item => item.scored)
+    .map(item => ({ innings: item.innings, over: item.over }));
+  const overRunsMap = new Map();
+  if (scoredTargets.length) {
+    const totals = await Ball.aggregate([
+      {
+        $match: {
+          matchId: match.matchId,
+          cycle: match.cycle,
+          $or: scoredTargets
+        }
+      },
+      {
+        $group: {
+          _id: { innings: "$innings", over: "$over" },
+          runs: { $sum: { $add: ["$runs", "$extras"] } }
+        }
+      }
+    ]);
+    for (const row of totals) {
+      overRunsMap.set(`${row._id.innings}:${row._id.over}`, row.runs);
+    }
+  }
+
+  const history = predictions.map(item => {
+    const runs = item.scored ? (overRunsMap.get(`${item.innings}:${item.over}`) ?? null) : null;
+    const actualBucket = runs !== null ? bucketRuns(runs) : null;
+    const outcome = !item.scored
+      ? "pending"
+      : item.points === 10
+        ? "exact"
+        : item.points === 3
+          ? "close"
+          : "miss";
+    return {
+      cycle: item.cycle,
+      innings: item.innings,
+      over: item.over,
+      bucket: item.bucket,
+      scored: item.scored,
+      points: item.points,
+      actualRuns: runs,
+      actualBucket,
+      outcome
+    };
+  });
+  const totalPoints = history.reduce((sum, item) => sum + (item.scored ? item.points : 0), 0);
+
   const current = match.innings.find(item => item.innings === match.currentInnings);
   if (!current || match.status !== "live") {
     return res.json({
@@ -154,15 +209,16 @@ export async function myPrediction(req, res) {
       closesAt: null,
       serverTime: new Date().toISOString(),
       locked: true,
-      prediction: null
+      prediction: null,
+      history,
+      totalPoints
     });
   }
   const over = Math.floor(current.legalBalls / 6) + 1;
   const hub = req.app.locals.liveHub;
-  const prediction = await Prediction.findOne({
-    userId: req.user._id, matchId: match.matchId, cycle: match.cycle,
-    innings: match.currentInnings, over
-  }).lean();
+  const prediction = predictions.find(
+    item => item.innings === match.currentInnings && item.over === over
+  ) || null;
   let window = await ensurePredictionWindow(
     match.matchId, match.cycle, match.currentInnings, over, { hub }
   );
@@ -183,7 +239,9 @@ export async function myPrediction(req, res) {
     closesAt: formatted.closesAt,
     serverTime: formatted.serverTime,
     locked: formatted.locked,
-    prediction: prediction ? { bucket: prediction.bucket, points: prediction.points, scored: prediction.scored } : null
+    prediction: prediction ? { bucket: prediction.bucket, points: prediction.points, scored: prediction.scored } : null,
+    history,
+    totalPoints
   });
 }
 
@@ -293,7 +351,8 @@ export async function askMatch(req, res) {
       answer = `${runs} runs were recorded in over ${lastOver}.`;
     } else if (q.includes("last ball") && balls.length) {
       const ball = balls[balls.length - 1];
-      answer = `The latest delivery (over ${ball.over}.${ball.ball}) added ${ball.runs + ball.extras} run${ball.runs + ball.extras === 1 ? "" : "s"}${ball.wicket ? " and a wicket" : ""}.`;
+      const legalInOver = balls.filter(item => item.over === ball.over && item.legal).length;
+      answer = `The latest delivery (over ${ball.over}.${legalInOver}) added ${ball.runs + ball.extras} run${ball.runs + ball.extras === 1 ? "" : "s"}${ball.wicket ? " and a wicket" : ""}.`;
     } else if (q.includes("score") || q.includes("runs")) answer = `The current score is ${score.runs}/${score.wickets} in ${score.overs} overs.`;
     else if (q.includes("wicket")) answer = `${score.wickets} wicket${score.wickets === 1 ? "" : "s"} have fallen.`;
     else if (q.includes("run rate")) answer = `The current run rate is ${score.runRate}.`;

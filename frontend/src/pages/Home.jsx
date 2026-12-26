@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, ArrowUpRight, Radio, ShieldCheck, Trophy, Users } from "lucide-react";
 import api from "../services/api";
-import PhotoCredit from "../components/PhotoCredit";
 
 function overText(legalBalls) {
   return `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`;
@@ -83,9 +82,7 @@ export default function Home() {
         </>}
         {!loading && !error && !match && <div className="score-panel-state">No match data is available.</div>}
       </div>
-      <div className="hero-footnote"><span>One match. Every delivery.</span><span>Scores powered by the demo simulator</span>
-        <PhotoCredit/>
-      </div>
+      <div className="hero-footnote"><span>One match. Every delivery.</span><span>Scores powered by the demo simulator</span></div>
     </section>
 
     <section className="home-content">

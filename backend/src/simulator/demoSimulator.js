@@ -301,11 +301,10 @@ async function createBall(matchId, hub, random) {
   }
   if (lastBall && !lastBall.wicket && lastBall.strikeRotation) [striker, nonStriker] = [nonStriker, striker];
   if (lastBall && lastBall.over < over) [striker, nonStriker] = [nonStriker, striker];
-  const deliveriesInOver = lastBall?.over === over
-    ? await Ball.countDocuments({ matchId, cycle, innings: inningsNumber, over })
-    : 0;
+  const legalDeliveriesInOver = previousLegal % 6;
   const bowler = BOWLERS[(over - 1) % BOWLERS.length];
   const delivery = randomDelivery(random);
+  const ballNumber = delivery.legal ? legalDeliveriesInOver + 1 : legalDeliveriesInOver;
   let ball;
   for (let attempt = 0; attempt < 5; attempt += 1) {
     const latest = await Ball.findOne({ matchId }).sort({ seq: -1 }).select("seq").lean();
@@ -313,7 +312,7 @@ async function createBall(matchId, hub, random) {
     try {
       ball = await Ball.create({
         matchId, cycle, innings: inningsNumber, seq, over,
-        ball: deliveriesInOver + 1,
+        ball: ballNumber,
         ...delivery,
         strikeRotation: !delivery.wicket && (
           delivery.runs % 2 === 1 ||

@@ -3,7 +3,6 @@ import { Link, useNavigate } from "react-router-dom";
 import { Activity, ArrowLeft, Eye, EyeOff, ShieldCheck } from "lucide-react";
 import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
-import PhotoCredit from "../components/PhotoCredit";
 
 export default function AuthPage({ mode }) {
   const signup = mode === "signup";
@@ -42,9 +41,7 @@ export default function AuthPage({ mode }) {
         <h1>Every ball<br/>counts<span>.</span></h1>
         <p>Follow the action, share the moment, and make every over yours.</p>
       </div>
-      <div className="auth-visual-footer"><span><ShieldCheck size={15}/> A demo match experience</span>
-        <PhotoCredit/>
-      </div>
+      <div className="auth-visual-footer"><span><ShieldCheck size={15}/> A demo match experience</span></div>
     </section>
     <section className="auth-form-side">
       <div className="auth-form-wrap">

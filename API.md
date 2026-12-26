@@ -46,7 +46,7 @@ Request: `{ "cycle": 1, "innings": 1, "over": 1, "bucket": "0-5" }`
 
 ### `GET /api/matches/:id/predictions/me` — bearer token required
 
-Returns the current window `{ cycle, innings, over, status, openedAt, closesAt, serverTime, locked, prediction }`; `status` is `"open"` or `"locked"`, timestamps are ISO 8601 strings (or `null` when the match is not live), and `prediction` is `null` when the user has not submitted one or the match is not live.
+Returns the current window `{ cycle, innings, over, status, openedAt, closesAt, serverTime, locked, prediction, history, totalPoints }`; `status` is `"open"` or `"locked"`, timestamps are ISO 8601 strings (or `null` when the match is not live), `prediction` is `null` when the user has not submitted one or the match is not live, `history` lists the user's predictions for the current cycle with actual runs, bucket, outcome (`"exact"`, `"close"`, `"miss"`, or `"pending"`), and points, and `totalPoints` is the user's settled total for the current cycle.
 
 ### `GET /api/matches/:id/leaderboard`
 

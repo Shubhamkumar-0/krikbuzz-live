@@ -162,10 +162,14 @@ test("demo API, simulator, predictions, chat, and raw WebSocket integration", as
       assert.equal(wicket.wicket, true);
       assert.equal(wicket.wicketType, "bowled");
       assert.deepEqual([single.seq, wide.seq, wicket.seq], [1, 2, 3]);
+      assert.deepEqual([single.ball, wide.ball, wicket.ball], [1, 1, 2], "extras must not increment legal ball number");
       assert.equal(wide.striker, "Shubman Gill", "odd completed runs rotate the strike");
       const detail = await request(app).get("/api/matches/demo").expect(200);
       assert.equal(detail.body.score.runs, single.runs + wide.extras);
       assert.equal(detail.body.score.legalBalls, 2);
+      const lastBallAnswer = await request(app).post("/api/matches/demo/ask")
+        .send({ question: "What happened on the last ball?" }).expect(200);
+      assert.match(lastBallAnswer.body.answer, /over 1\.2/);
       assert.ok(detail.body.playerStats.batters.some(player => player.name === "Rohit Sharma"));
       assert.ok(detail.body.playerStats.bowlers.some(player => player.name === "Jasprit Bumrah"));
       const battingFigures = await request(app).post("/api/matches/demo/ask")
@@ -402,6 +406,23 @@ test("demo API, simulator, predictions, chat, and raw WebSocket integration", as
       assert.equal(prediction.points, predictionPoints("0-5", actual));
       const status = await request(app).get("/api/matches/demo/predictions/me").set(headers).expect(200);
       assert.equal(status.body.cycle, 1);
+      assert.equal(status.body.totalPoints, predictionPoints("0-5", actual));
+      assert.equal(status.body.history.length, 1);
+      assert.deepEqual(status.body.history[0], {
+        cycle: 1,
+        innings: 1,
+        over: 1,
+        bucket: "0-5",
+        scored: true,
+        points: predictionPoints("0-5", actual),
+        actualRuns: 6,
+        actualBucket: actual,
+        outcome: predictionPoints("0-5", actual) === 10
+          ? "exact"
+          : predictionPoints("0-5", actual) === 3
+            ? "close"
+            : "miss"
+      });
       const nextCyclePrediction = await Prediction.create({
         userId: fan.body.user.id,
         matchId: "demo",

@@ -6,7 +6,6 @@ import {
 } from "lucide-react";
 import api from "../services/api";
 import { useAuth } from "../context/AuthContext";
-import PhotoCredit from "../components/PhotoCredit";
 
 function currentInnings(match) {
   return match?.innings?.find(innings => innings.innings === match.currentInnings);
@@ -54,6 +53,17 @@ function mergePredictionWindow(previous, incoming) {
   if (hasPreviousTuple) {
     const order = compareWindow(incoming, previous);
     if (order < 0) return previous;
+    const sameCycle = incoming.cycle === previous.cycle;
+    const history = incoming.history !== undefined
+      ? incoming.history
+      : sameCycle
+        ? (previous.history || [])
+        : [];
+    const totalPoints = incoming.totalPoints !== undefined
+      ? incoming.totalPoints
+      : sameCycle
+        ? (previous.totalPoints || 0)
+        : 0;
     if (order === 0) {
       const locked = Boolean(previous.locked || incoming.locked || incoming.status === "locked");
       return {
@@ -63,9 +73,25 @@ function mergePredictionWindow(previous, incoming) {
         locked,
         openedAt: incoming.openedAt ?? previous.openedAt ?? null,
         closesAt: incoming.closesAt ?? previous.closesAt ?? null,
-        prediction: incoming.prediction !== undefined ? incoming.prediction : (previous.prediction ?? null)
+        prediction: incoming.prediction !== undefined ? incoming.prediction : (previous.prediction ?? null),
+        history,
+        totalPoints
       };
     }
+    const locked = Boolean(incoming.locked || incoming.status !== "open");
+    return {
+      cycle: incoming.cycle,
+      innings: incoming.innings,
+      over: incoming.over,
+      status: locked ? "locked" : "open",
+      openedAt: incoming.openedAt ?? null,
+      closesAt: incoming.closesAt ?? null,
+      serverTime: incoming.serverTime ?? null,
+      locked,
+      prediction: incoming.prediction ?? null,
+      history,
+      totalPoints
+    };
   }
   const locked = Boolean(incoming.locked || incoming.status !== "open");
   return {
@@ -77,8 +103,17 @@ function mergePredictionWindow(previous, incoming) {
     closesAt: incoming.closesAt ?? null,
     serverTime: incoming.serverTime ?? null,
     locked,
-    prediction: incoming.prediction ?? null
+    prediction: incoming.prediction ?? null,
+    history: incoming.history || [],
+    totalPoints: incoming.totalPoints || 0
   };
+}
+
+function predictionOutcomeLabel(outcome) {
+  if (outcome === "exact") return "Exact";
+  if (outcome === "close") return "Close";
+  if (outcome === "miss") return "Miss";
+  return "Pending";
 }
 
 function socketUrl(matchId, since) {
@@ -126,6 +161,25 @@ function deliveryDescription(ball) {
   return `${ball.runs} runs`;
 }
 
+function buildBallLabels(inningsBalls) {
+  const labels = new Map();
+  if (!inningsBalls.length) return labels;
+  const legalCounts = new Map();
+  const first = inningsBalls[0];
+  const hasFullFirstOver = first.ball <= 1 || first.seq === 1;
+  for (const ball of inningsBalls) {
+    if (ball.over === first.over && !hasFullFirstOver) {
+      labels.set(ball.seq, `${ball.over}.${ball.ball}`);
+      continue;
+    }
+    const current = legalCounts.get(ball.over) || 0;
+    const next = ball.legal ? current + 1 : current;
+    legalCounts.set(ball.over, next);
+    labels.set(ball.seq, `${ball.over}.${next}`);
+  }
+  return labels;
+}
+
 export default function MatchPage() {
   const { id } = useParams();
   const location = useLocation();
@@ -164,7 +218,7 @@ export default function MatchPage() {
     const activeMatch = matchRef.current;
     const innings = currentInnings(activeMatch);
     if (!user) {
-      setPrediction(previous => previous ? { ...previous, prediction: null } : null);
+      setPrediction(previous => previous ? { ...previous, prediction: null, history: [], totalPoints: 0 } : null);
       return;
     }
     if (!activeMatch || !innings) {
@@ -400,6 +454,7 @@ export default function MatchPage() {
               : ball));
           } else if (message.type === "leaderboard") {
             setLeaderboard(message.leaderboard || []);
+            refreshPrediction();
           } else if (message.type === "chat") {
             setMessages(previous => previous.some(item => item.id === message.id)
               ? previous
@@ -506,7 +561,29 @@ export default function MatchPage() {
         bucket
       });
       predictionRequestRef.current += 1;
-      setPrediction(previous => ({ ...previous, prediction: { bucket, scored: false } }));
+      const cycle = prediction?.cycle || activeMatch.cycle;
+      const targetInnings = prediction?.innings || activeMatch.currentInnings;
+      setPrediction(previous => {
+        const existingHistory = previous?.history || [];
+        const entry = {
+          cycle,
+          innings: targetInnings,
+          over,
+          bucket,
+          scored: false,
+          points: 0,
+          actualRuns: null,
+          actualBucket: null,
+          outcome: "pending"
+        };
+        const nextHistory = [
+          entry,
+          ...existingHistory.filter(item =>
+            !(item.cycle === cycle && item.innings === targetInnings && item.over === over)
+          )
+        ];
+        return { ...previous, prediction: { bucket, scored: false }, history: nextHistory };
+      });
       setNotice(`Prediction submitted for over ${over}: ${bucket} runs.`);
     } catch (error) {
       setNotice(error.response?.data?.message || "Prediction could not be submitted.");
@@ -524,7 +601,9 @@ export default function MatchPage() {
   const innings = currentInnings(match);
   const score = match.score || scoreFromInnings(innings);
   const inningsBalls = balls.filter(ball => ball.cycle === match.cycle && ball.innings === match.currentInnings);
+  const ballLabels = buildBallLabels(inningsBalls);
   const latestBall = inningsBalls.at(-1);
+  const formatBallLabel = ball => ballLabels.get(ball.seq) || `${ball.over}.${ball.ball}`;
   const batting = match.playerStats?.batters || [];
   const bowling = match.playerStats?.bowlers || [];
   const opponentTeam = match.teams.find(team => team !== innings?.battingTeam);
@@ -588,7 +667,6 @@ export default function MatchPage() {
         {!targetForDisplay && <div><span>Extras</span><strong>{score.extras}</strong></div>}
       </div>
       {match.status === "finished" && match.result && <div className="scoreboard-result">{match.result}. A new cycle starts automatically.</div>}
-      <PhotoCredit/>
     </section>
 
     <section className="over-card card" aria-label={`Over ${overNumber} deliveries`}>
@@ -597,14 +675,14 @@ export default function MatchPage() {
       </div>
       <div className="delivery-slots">
         {overBalls.map(ball => <span key={ball.seq} className={`delivery-indicator ${deliveryClass(ball)}`}
-          aria-label={`Over ${ball.over}, delivery ${ball.ball}: ${deliveryDescription(ball)}`}
-          title={`${ball.over}.${ball.ball} · ${deliveryDescription(ball)}`}>{deliveryBadge(ball)}</span>)}
+          aria-label={`Ball ${formatBallLabel(ball)}: ${deliveryDescription(ball)}`}
+          title={`${formatBallLabel(ball)} · ${deliveryDescription(ball)}`}>{deliveryBadge(ball)}</span>)}
         {Array.from({ length: pendingSlots }, (_, index) => <span className="delivery-indicator pending"
           key={`pending-${overNumber}-${index}`} aria-label={`Legal ball ${legalBallsInOver + index + 1} pending`}/>)}
       </div>
       {latestBall && <div className="latest-delivery">
         <span className={`delivery-indicator ${deliveryClass(latestBall)}`}>{deliveryBadge(latestBall)}</span>
-        <span className="latest-copy"><small>Latest delivery · {latestBall.over}.{latestBall.ball}</small>
+        <span className="latest-copy"><small>Latest delivery · {formatBallLabel(latestBall)}</small>
           <strong>{deliveryDescription(latestBall)}</strong>
           <span>{latestBall.commentary || "Commentary is being prepared from this delivery."}</span>
         </span>
@@ -649,7 +727,7 @@ export default function MatchPage() {
           </div>
           <div className="timeline" aria-live="polite">
             {inningsBalls.length ? [...inningsBalls].reverse().map(ball => <article className="timeline-row" key={ball.seq}>
-              <span className="delivery-over">{ball.over}.{ball.ball}<small>#{ball.seq}</small></span>
+              <span className="delivery-over">{formatBallLabel(ball)}<small>#{ball.seq}</small></span>
               <span className={`delivery-indicator ${deliveryClass(ball)}`}>{deliveryBadge(ball)}</span>
               <span className="timeline-copy"><strong>{deliveryDescription(ball)}</strong><span>{ball.commentary || "Commentary is being prepared from this delivery."}</span></span>
             </article>) : <div className="empty">Waiting for the first delivery.</div>}
@@ -675,6 +753,24 @@ export default function MatchPage() {
             {prediction.prediction.scored && <small>{prediction.prediction.points} points earned</small>}</div>}
           {prediction?.locked && !prediction?.prediction && <p className="inline-notice">This prediction window is locked.</p>}
           {match.status !== "live" && <p className="inline-notice">Predictions are available during a live innings.</p>}
+          {user && prediction?.history?.length > 0 && <div className="prediction-history">
+            <div className="prediction-history-header">
+              <span>Your predictions</span>
+              <strong>{prediction.totalPoints || 0}<small> pts</small></strong>
+            </div>
+            <ul className="prediction-history-list">
+              {prediction.history.map(item => <li key={`${item.cycle}-${item.innings}-${item.over}`} className="prediction-history-item">
+                <div className="prediction-history-meta">
+                  <strong>{item.innings > 1 ? `Inn ${item.innings} · ` : ""}Over {item.over}</strong>
+                  <span>Pick {item.bucket}{item.scored && item.actualRuns !== null ? ` · Actual ${item.actualRuns} (${item.actualBucket})` : ""}</span>
+                </div>
+                <div className="prediction-history-outcome">
+                  <span className={`prediction-badge ${item.outcome}`}>{predictionOutcomeLabel(item.outcome)}</span>
+                  <b>{item.scored ? `${item.points > 0 ? `+${item.points}` : "0"} pts` : "—"}</b>
+                </div>
+              </li>)}
+            </ul>
+          </div>}
         </section>
 
         <section id="leaderboard" className="card leaderboard-card anchor-section">
