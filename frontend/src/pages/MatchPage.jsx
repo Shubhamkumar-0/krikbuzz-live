@@ -29,6 +29,58 @@ function overText(legalBalls) {
   return `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`;
 }
 
+function compareWindow(left, right) {
+  return (left.cycle - right.cycle) ||
+    (left.innings - right.innings) ||
+    (left.over - right.over);
+}
+
+function mergePredictionWindow(previous, incoming) {
+  if (!incoming) return previous;
+  const hasTuple = Number.isInteger(incoming.cycle) &&
+    Number.isInteger(incoming.innings) &&
+    Number.isInteger(incoming.over);
+  if (!hasTuple) {
+    return {
+      ...incoming,
+      locked: Boolean(incoming.locked || incoming.status !== "open"),
+      status: incoming.status || (incoming.locked ? "locked" : "open")
+    };
+  }
+  const hasPreviousTuple = previous &&
+    Number.isInteger(previous.cycle) &&
+    Number.isInteger(previous.innings) &&
+    Number.isInteger(previous.over);
+  if (hasPreviousTuple) {
+    const order = compareWindow(incoming, previous);
+    if (order < 0) return previous;
+    if (order === 0) {
+      const locked = Boolean(previous.locked || incoming.locked || incoming.status === "locked");
+      return {
+        ...previous,
+        ...incoming,
+        status: locked ? "locked" : "open",
+        locked,
+        openedAt: incoming.openedAt ?? previous.openedAt ?? null,
+        closesAt: incoming.closesAt ?? previous.closesAt ?? null,
+        prediction: incoming.prediction !== undefined ? incoming.prediction : (previous.prediction ?? null)
+      };
+    }
+  }
+  const locked = Boolean(incoming.locked || incoming.status !== "open");
+  return {
+    cycle: incoming.cycle,
+    innings: incoming.innings,
+    over: incoming.over,
+    status: locked ? "locked" : "open",
+    openedAt: incoming.openedAt ?? null,
+    closesAt: incoming.closesAt ?? null,
+    serverTime: incoming.serverTime ?? null,
+    locked,
+    prediction: incoming.prediction ?? null
+  };
+}
+
 function socketUrl(matchId, since) {
   const base = new URL(import.meta.env.VITE_API_URL || window.location.origin);
   base.protocol = base.protocol === "https:" ? "wss:" : "ws:";
@@ -100,6 +152,7 @@ export default function MatchPage() {
   const gapRecovery = useRef(null);
   const socketRef = useRef(null);
   const countdownExpiredRef = useRef("");
+  const predictionRequestRef = useRef(0);
 
   useEffect(() => {
     if (loading || !location.hash) return;
@@ -110,29 +163,40 @@ export default function MatchPage() {
   const refreshPrediction = useCallback(async () => {
     const activeMatch = matchRef.current;
     const innings = currentInnings(activeMatch);
-    if (!user || !activeMatch || !innings) {
+    if (!user) {
+      setPrediction(previous => previous ? { ...previous, prediction: null } : null);
+      return;
+    }
+    if (!activeMatch || !innings) {
       setPrediction(null);
       return;
     }
+    const requestId = ++predictionRequestRef.current;
+    const requestStarted = Date.now();
     try {
       const { data } = await api.get(`/api/matches/${id}/predictions/me`);
-      setPrediction(data);
+      if (requestId !== predictionRequestRef.current) return;
+      const requestEnded = Date.now();
       if (data.serverTime) {
-        setServerTimeOffset(new Date(data.serverTime).getTime() - Date.now());
+        const estimatedClientNow = (requestStarted + requestEnded) / 2;
+        setServerTimeOffset(new Date(data.serverTime).getTime() - estimatedClientNow);
       }
+      setPrediction(previous => mergePredictionWindow(previous, data));
     } catch (error) {
-      setNotice(error.response?.data?.message || "Prediction status could not be loaded.");
+      if (requestId === predictionRequestRef.current) {
+        setNotice(error.response?.data?.message || "Prediction status could not be loaded.");
+      }
     }
   }, [id, user]);
 
   useEffect(() => {
-    if (!prediction?.closesAt || prediction.status !== "open") {
+    if (!prediction?.closesAt || prediction.status !== "open" || prediction.locked || match?.status !== "live") {
       setPredictionCountdown(0);
       countdownExpiredRef.current = "";
       return undefined;
     }
     const expiresAt = new Date(prediction.closesAt).getTime();
-    countdownExpiredRef.current = "";
+    let retryTimer;
     const updateCountdown = () => {
       const serverNow = Date.now() + serverTimeOffset;
       const remaining = Math.max(0, Math.ceil((expiresAt - serverNow) / 1000));
@@ -140,12 +204,20 @@ export default function MatchPage() {
       if (remaining === 0 && countdownExpiredRef.current !== prediction.closesAt) {
         countdownExpiredRef.current = prediction.closesAt;
         refreshPrediction();
+        if (user) {
+          retryTimer = setTimeout(() => {
+            refreshPrediction();
+          }, 600);
+        }
       }
     };
     updateCountdown();
     const timer = setInterval(updateCountdown, 250);
-    return () => clearInterval(timer);
-  }, [prediction?.closesAt, prediction?.status, serverTimeOffset, refreshPrediction]);
+    return () => {
+      clearInterval(timer);
+      clearTimeout(retryTimer);
+    };
+  }, [prediction?.closesAt, prediction?.status, prediction?.locked, match?.status, serverTimeOffset, refreshPrediction, user]);
 
   const receiveBalls = useCallback(incoming => {
     for (const ball of incoming) {
@@ -243,6 +315,7 @@ export default function MatchPage() {
     let active = true;
     let reconnectTimer;
     let reconnectDelay = 500;
+    let hasConnectedOnce = false;
 
     async function load() {
       try {
@@ -279,6 +352,36 @@ export default function MatchPage() {
         socket.onopen = () => {
           reconnectDelay = 500;
           setConnected(true);
+          if (hasConnectedOnce) {
+            refreshPrediction();
+            api.get(`/api/matches/${id}`).then(({ data }) => {
+              if (!active) return;
+              const previous = matchRef.current;
+              const nextLastSeq = data.lastSeq || 0;
+              if (!previous || data.cycle !== previous.cycle || nextLastSeq > lastSeq.current) {
+                const updated = {
+                  ...data,
+                  score: scoreFromInnings(currentInnings(data))
+                };
+                matchRef.current = updated;
+                setMatch(updated);
+                setBalls(data.recentBalls || []);
+                lastSeq.current = data.cycle !== previous?.cycle
+                  ? nextLastSeq
+                  : Math.max(lastSeq.current, nextLastSeq);
+                for (const seq of pendingBalls.current.keys()) {
+                  if (seq <= lastSeq.current) pendingBalls.current.delete(seq);
+                }
+              }
+            }).catch(() => {});
+            api.get(`/api/matches/${id}/leaderboard`)
+              .then(({ data }) => { if (active) setLeaderboard(data); })
+              .catch(() => {});
+            api.get(`/api/matches/${id}/chat`)
+              .then(({ data }) => { if (active) setMessages(data.slice(-50)); })
+              .catch(() => {});
+          }
+          hasConnectedOnce = true;
         };
         socket.onmessage = event => {
           let message;
@@ -301,6 +404,11 @@ export default function MatchPage() {
             setMessages(previous => previous.some(item => item.id === message.id)
               ? previous
               : [...previous, message].slice(-50));
+          } else if (message.type === "predictionWindow") {
+            if (message.serverTime) {
+              setServerTimeOffset(new Date(message.serverTime).getTime() - Date.now());
+            }
+            setPrediction(previous => mergePredictionWindow(previous, message));
           } else if (message.type === "match") {
             const previous = matchRef.current;
             const updated = {
@@ -315,6 +423,9 @@ export default function MatchPage() {
             if (previous?.cycle !== updated.cycle) setBalls([]);
             matchRef.current = updated;
             setMatch(updated);
+            if (updated.status !== "live") {
+              setPrediction(prev => prev ? { ...prev, status: "locked", locked: true } : prev);
+            }
             refreshPrediction();
           } else if (message.type === "error") {
             setNotice(message.message || "The live connection reported an error.");
@@ -394,6 +505,7 @@ export default function MatchPage() {
         over,
         bucket
       });
+      predictionRequestRef.current += 1;
       setPrediction(previous => ({ ...previous, prediction: { bucket, scored: false } }));
       setNotice(`Prediction submitted for over ${over}: ${bucket} runs.`);
     } catch (error) {
@@ -550,7 +662,7 @@ export default function MatchPage() {
         <section id="predictions" className="card prediction-card anchor-section">
           <div className="card-heading"><div><span className="eyebrow">MAKE YOUR CALL</span><h2><Target size={18}/> Next-over prediction</h2></div></div>
           <p>Choose the total runs for over {prediction?.over || (Math.floor(score.legalBalls / 6) + 1)}.</p>
-          {prediction?.status === "open" && <div className="prediction-window" role="timer" aria-live="polite">
+          {match.status === "live" && prediction?.status === "open" && <div className="prediction-window" role="timer" aria-live="polite">
             <span>Prediction window</span>
             <strong>{predictionCountdown > 0 ? `${predictionCountdown}s remaining` : "Locking..."}</strong>
           </div>}

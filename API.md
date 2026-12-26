@@ -46,7 +46,7 @@ Request: `{ "cycle": 1, "innings": 1, "over": 1, "bucket": "0-5" }`
 
 ### `GET /api/matches/:id/predictions/me` — bearer token required
 
-Returns the current window `{ cycle, innings, over, locked, prediction }`; prediction is null when the user has not submitted one or the match is not live.
+Returns the current window `{ cycle, innings, over, status, openedAt, closesAt, serverTime, locked, prediction }`; `status` is `"open"` or `"locked"`, timestamps are ISO 8601 strings (or `null` when the match is not live), and `prediction` is `null` when the user has not submitted one or the match is not live.
 
 ### `GET /api/matches/:id/leaderboard`
 
@@ -88,6 +88,7 @@ Use `wss://` behind TLS. `matchId` is required; `since` is a non-negative sequen
 { "type": "ball", "seq": 1, "ball": { "matchId": "demo", "cycle": 1, "innings": 1 } }
 { "type": "commentary", "seq": 1, "commentary": "..." }
 { "type": "match", "match": { "matchId": "demo" } }
+{ "type": "predictionWindow", "matchId": "demo", "cycle": 1, "innings": 1, "over": 1, "status": "open", "openedAt": "...", "closesAt": "...", "serverTime": "...", "locked": false }
 { "type": "chat", "id": "...", "text": "...", "name": "...", "timestamp": "..." }
 { "type": "leaderboard", "leaderboard": [] }
 { "type": "error", "message": "..." }

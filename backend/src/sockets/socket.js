@@ -1,5 +1,8 @@
 import { WebSocketServer, WebSocket } from "ws";
 import Ball from "../models/Ball.js";
+import Match from "../models/Match.js";
+import PredictionWindow from "../models/PredictionWindow.js";
+import { formatPredictionWindow } from "../utils/predictionWindow.js";
 
 function send(socket, message) {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
@@ -60,14 +63,43 @@ export function createSocketServer(httpServer, corsOrigin) {
         send(socket, { type: "ball", seq: ball.seq, ball });
         lastSentSeq = ball.seq;
       }
-      while (socket.readyState === WebSocket.OPEN && socket.pendingEvents.length) {
-        const pending = socket.pendingEvents.splice(0);
-        for (const event of pending) {
-          if (event.type === "ball" && event.seq <= lastSentSeq) continue;
-          send(socket, event);
-          if (event.type === "ball") lastSentSeq = event.seq;
+      let sawPredictionWindow = false;
+      const flushPending = () => {
+        while (socket.readyState === WebSocket.OPEN && socket.pendingEvents.length) {
+          const pending = socket.pendingEvents.splice(0);
+          for (const event of pending) {
+            if (event.type === "ball" && event.seq <= lastSentSeq) continue;
+            send(socket, event);
+            if (event.type === "ball") lastSentSeq = event.seq;
+            if (event.type === "predictionWindow") sawPredictionWindow = true;
+          }
+        }
+      };
+      flushPending();
+      if (socket.readyState === WebSocket.OPEN && !sawPredictionWindow) {
+        const match = await Match.findOne({ matchId })
+          .select("cycle currentInnings innings status")
+          .lean();
+        if (match?.status === "live") {
+          const current = match.innings.find(item => item.innings === match.currentInnings);
+          if (current) {
+            const over = Math.floor(current.legalBalls / 6) + 1;
+            const windowDoc = await PredictionWindow.findOne({
+              matchId,
+              cycle: match.cycle,
+              innings: match.currentInnings,
+              over
+            }).lean();
+            if (windowDoc && socket.readyState === WebSocket.OPEN && !sawPredictionWindow) {
+              send(socket, {
+                type: "predictionWindow",
+                ...formatPredictionWindow(windowDoc)
+              });
+            }
+          }
         }
       }
+      flushPending();
       socket.recovering = false;
       delete socket.pendingEvents;
     } catch (error) {

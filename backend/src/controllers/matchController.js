@@ -6,13 +6,11 @@ import User from "../models/User.js";
 import { calculateScore } from "../utils/scoring.js";
 import { generateBallCommentary, generateGroundedAnswer, moderateText } from "../services/ai.js";
 import PredictionWindow from "../models/PredictionWindow.js";
-
-function predictionWindowMs() {
-  const configured = Number(process.env.PREDICTION_WINDOW_MS);
-  return Number.isFinite(configured) && configured > 0
-    ? configured
-    : 15_000;
-}
+import {
+  ensurePredictionWindow,
+  formatPredictionWindow,
+  lockPredictionWindow
+} from "../utils/predictionWindow.js";
 
 export async function listMatches(req, res) {
   res.json(await Match.find({ matchId: "demo" }).sort({ createdAt: -1 }));
@@ -112,27 +110,13 @@ export async function predict(req, res) {
   const currentOver = Math.floor(current.legalBalls / 6) + 1;
   if (over !== currentOver) return res.status(423).json({ message: "Predictions are only open for the upcoming over" });
   const windowQuery = { matchId: match.matchId, cycle, innings, over };
-  const now = new Date();
-  let window = await PredictionWindow.findOne(windowQuery);
-  if (!window) {
-    window = await PredictionWindow.create({
-      ...windowQuery,
-      status: "open",
-      pending: 0,
-      openedAt: now,
-      closesAt: new Date(now.getTime() + predictionWindowMs())
-    });
-  } else if (window.status === "open" && (!window.openedAt || !window.closesAt)) {
-    window.openedAt = now;
-    window.closesAt = new Date(now.getTime() + predictionWindowMs());
-    await window.save();
-  }
-  if (window.status !== "open" || !window.closesAt || window.closesAt.getTime() <= Date.now()) {
-    await PredictionWindow.updateOne(windowQuery, { $set: { status: "locked" } });
+  const hub = req.app.locals.liveHub;
+  const window = await ensurePredictionWindow(match.matchId, cycle, innings, over, { hub });
+  if (!window || window.status !== "open" || !window.closesAt || window.closesAt.getTime() <= Date.now()) {
+    await lockPredictionWindow(match.matchId, cycle, innings, over, { hub });
     return res.status(423).json({ message: "Predictions are locked for this over" });
   }
-  try {
-    const reserved = await PredictionWindow.findOneAndUpdate(
+  const reserved = await PredictionWindow.findOneAndUpdate(
     {
       ...windowQuery,
       status: "open",
@@ -140,18 +124,18 @@ export async function predict(req, res) {
     },
     { $inc: { pending: 1 } },
     { new: true }
-    );
-    if (!reserved) return res.status(423).json({ message: "Predictions are locked for this over" });
-    try {
-      await Prediction.create({ userId: req.user._id, matchId: match.matchId, cycle, innings, over, bucket });
-    } catch (error) {
-      if (error.code === 11000) return res.status(409).json({ message: "Prediction already submitted" });
-      throw error;
-    } finally {
-      await PredictionWindow.updateOne(windowQuery, { $inc: { pending: -1 } });
-    }
+  );
+  if (!reserved) {
+    await lockPredictionWindow(match.matchId, cycle, innings, over, { hub });
+    return res.status(423).json({ message: "Predictions are locked for this over" });
+  }
+  try {
+    await Prediction.create({ userId: req.user._id, matchId: match.matchId, cycle, innings, over, bucket });
   } catch (error) {
+    if (error.code === 11000) return res.status(409).json({ message: "Prediction already submitted" });
     throw error;
+  } finally {
+    await PredictionWindow.updateOne(windowQuery, { $inc: { pending: -1 } });
   }
   res.status(201).json({ cycle, innings, over, bucket });
 }
@@ -161,36 +145,44 @@ export async function myPrediction(req, res) {
   if (!match) return res.status(404).json({ message: "Match not found" });
   const current = match.innings.find(item => item.innings === match.currentInnings);
   if (!current || match.status !== "live") {
-    return res.json({ cycle: match.cycle, innings: match.currentInnings, over: null, locked: true, prediction: null });
+    return res.json({
+      cycle: match.cycle,
+      innings: match.currentInnings,
+      over: null,
+      status: "locked",
+      openedAt: null,
+      closesAt: null,
+      serverTime: new Date().toISOString(),
+      locked: true,
+      prediction: null
+    });
   }
   const over = Math.floor(current.legalBalls / 6) + 1;
+  const hub = req.app.locals.liveHub;
   const prediction = await Prediction.findOne({
     userId: req.user._id, matchId: match.matchId, cycle: match.cycle,
     innings: match.currentInnings, over
   }).lean();
-  const window = await PredictionWindow.findOne({
-    matchId: match.matchId, cycle: match.cycle, innings: match.currentInnings, over
-  }).select("status openedAt closesAt").lean();
-  const now = Date.now();
+  let window = await ensurePredictionWindow(
+    match.matchId, match.cycle, match.currentInnings, over, { hub }
+  );
+  const serverTime = new Date();
   const closesAt = window?.closesAt ? new Date(window.closesAt).getTime() : null;
-  const locked = window?.status === "locked" || (closesAt !== null && closesAt <= now);
-  if (locked && window?.status !== "locked") {
-    await PredictionWindow.updateOne({
-      matchId: match.matchId,
-      cycle: match.cycle,
-      innings: match.currentInnings,
-      over
-    }, { $set: { status: "locked" } });
+  if (window?.status === "open" && (closesAt === null || closesAt <= serverTime.getTime())) {
+    window = await lockPredictionWindow(
+      match.matchId, match.cycle, match.currentInnings, over, { hub }
+    );
   }
+  const formatted = formatPredictionWindow(window, { serverTime });
   res.json({
     cycle: match.cycle,
     innings: match.currentInnings,
     over,
-    status: locked ? "locked" : "open",
-    openedAt: window?.openedAt ? new Date(window.openedAt).toISOString() : null,
-    closesAt: window?.closesAt ? new Date(window.closesAt).toISOString() : null,
-    serverTime: new Date().toISOString(),
-    locked,
+    status: formatted.status,
+    openedAt: formatted.openedAt,
+    closesAt: formatted.closesAt,
+    serverTime: formatted.serverTime,
+    locked: formatted.locked,
     prediction: prediction ? { bucket: prediction.bucket, points: prediction.points, scored: prediction.scored } : null
   });
 }

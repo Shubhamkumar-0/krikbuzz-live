@@ -100,8 +100,19 @@ test("demo API, simulator, predictions, chat, and raw WebSocket integration", as
         role: "admin"
       });
       const adminToken = jwt.sign({ id: admin._id, role: admin.role }, process.env.JWT_SECRET);
+      const beforeManualSimulation = await Ball.countDocuments({ matchId: "demo" });
+      const openedAt = new Date();
+      await PredictionWindow.updateOne(
+        { matchId: "demo", cycle: 1, innings: 1, over: 1 },
+        { $set: { status: "open", openedAt, closesAt: new Date(openedAt.getTime() + 300000) } },
+        { upsert: true }
+      );
+      assert.equal((await PredictionWindow.findOne({
+        matchId: "demo", cycle: 1, innings: 1, over: 1
+      }).lean()).status, "open");
       await request(app).post("/api/matches/demo/simulate")
         .set("Authorization", `Bearer ${adminToken}`).expect(200);
+      assert.equal(await Ball.countDocuments({ matchId: "demo" }), beforeManualSimulation);
     });
 
     await t.test("native WebSocket accepts the required URL and returns raw JSON", async () => {
@@ -223,6 +234,143 @@ test("demo API, simulator, predictions, chat, and raw WebSocket integration", as
       assert.ok(currentMatch.body.recentBalls.every(ball => ball.cycle === 2));
     });
 
+    await t.test("prediction window pauses deliveries and exposes authoritative timestamps", async () => {
+      await resetDemo();
+      const fan = await request(app).post("/api/auth/signup").send({
+        name: "Window Fan",
+        email: "window@example.test",
+        password: "password123"
+      }).expect(201);
+      const openedAt = new Date();
+      await PredictionWindow.updateOne(
+        { matchId: "demo", cycle: 1, innings: 1, over: 1 },
+        { $set: { status: "open", pending: 0, openedAt, closesAt: new Date(openedAt.getTime() + 500) } }
+      );
+      const status = await request(app).get("/api/matches/demo/predictions/me")
+        .set("Authorization", `Bearer ${fan.body.token}`)
+        .expect(200);
+      assert.equal(status.body.status, "open");
+      assert.ok(status.body.openedAt);
+      assert.ok(status.body.closesAt);
+      assert.ok(status.body.serverTime);
+      assert.equal(await generateBall("demo", hub, () => 0.4), null);
+      await wait(520);
+      assert.ok(await generateBall("demo", hub, () => 0.4));
+      const locked = await PredictionWindow.findOne({
+        matchId: "demo", cycle: 1, innings: 1, over: 1
+      }).lean();
+      assert.equal(locked.status, "locked");
+    });
+
+    await t.test("prediction windows synchronize over WebSocket and guard missing windows", async () => {
+      await resetDemo();
+      const fan = await request(app).post("/api/auth/signup").send({
+        name: "Sync Fan",
+        email: "sync-fan@example.test",
+        password: "password123"
+      }).expect(201);
+      const headers = { Authorization: `Bearer ${fan.body.token}` };
+      await PredictionWindow.deleteMany({ matchId: "demo" });
+
+      const openedAt = new Date();
+      await PredictionWindow.create({
+        matchId: "demo",
+        cycle: 1,
+        innings: 1,
+        over: 1,
+        status: "open",
+        pending: 0,
+        openedAt,
+        closesAt: new Date(openedAt.getTime() + 10_000)
+      });
+
+      const wsUrl = new URL("/ws?matchId=demo&since=0", baseUrl);
+      const client = new WebSocket(wsUrl);
+      clients.add(client);
+      const initialWindowPromise = waitForMessage(client, message => message.type === "predictionWindow");
+      await new Promise((resolve, reject) => {
+        client.once("open", resolve);
+        client.once("error", reject);
+      });
+      const initialWindow = await initialWindowPromise;
+      assert.equal(initialWindow.status, "open");
+      assert.equal(initialWindow.over, 1);
+      assert.ok(initialWindow.closesAt);
+      assert.ok(initialWindow.serverTime);
+
+      const lockedEventPromise = waitForMessage(
+        client,
+        message => message.type === "predictionWindow" && message.over === 1 && message.status === "locked"
+      );
+      await PredictionWindow.updateOne(
+        { matchId: "demo", cycle: 1, innings: 1, over: 1 },
+        { $set: { closesAt: new Date(Date.now() - 1000) } }
+      );
+      const firstBall = await generateBall("demo", hub, () => 0.4);
+      assert.ok(firstBall);
+      const lockedEvent = await lockedEventPromise;
+      assert.equal(lockedEvent.locked, true);
+
+      const prevWindowMs = process.env.PREDICTION_WINDOW_MS;
+      process.env.PREDICTION_WINDOW_MS = "5000";
+      try {
+        const nextOpenPromise = waitForMessage(
+          client,
+          message => message.type === "predictionWindow" && message.over === 2 && message.status === "open"
+        );
+        for (let index = 1; index < 6; index += 1) await generateBall("demo", hub, () => 0.4);
+        const nextOpen = await nextOpenPromise;
+        assert.equal(nextOpen.locked, false);
+        assert.ok(nextOpen.openedAt);
+        assert.ok(nextOpen.closesAt);
+        client.close();
+        clients.delete(client);
+
+        await PredictionWindow.deleteMany({ matchId: "demo", cycle: 1, innings: 1, over: 1 });
+        await Match.updateOne(
+          { matchId: "demo" },
+          { $set: { "innings.0.legalBalls": 0 } }
+        );
+        await request(app).post("/api/matches/demo/predictions")
+          .set(headers)
+          .send({ cycle: 1, innings: 1, over: 1, bucket: "0-5" })
+          .expect(423);
+
+        await resetDemo();
+        await PredictionWindow.deleteMany({ matchId: "demo" });
+        const concurrent = await Promise.all([
+          request(app).post("/api/matches/demo/predictions").set(headers)
+            .send({ cycle: 1, innings: 1, over: 1, bucket: "0-5" }),
+          request(app).post("/api/matches/demo/predictions").set(headers)
+            .send({ cycle: 1, innings: 1, over: 1, bucket: "6-10" })
+        ]);
+        assert.deepEqual(concurrent.map(response => response.status).sort(), [201, 409]);
+      } finally {
+        process.env.PREDICTION_WINDOW_MS = prevWindowMs;
+      }
+    });
+
+    await t.test("simulator scheduler pauses during open prediction window and resumes on expiry", async () => {
+      await resetDemo();
+      const openedAt = new Date();
+      await PredictionWindow.updateOne(
+        { matchId: "demo", cycle: 1, innings: 1, over: 1 },
+        { $set: { status: "open", pending: 0, openedAt, closesAt: new Date(openedAt.getTime() + 450) } }
+      );
+      const stop = await startDemoSimulator(hub);
+      try {
+        await wait(200);
+        assert.equal(await Ball.countDocuments({ matchId: "demo" }), 0);
+        await wait(500);
+        assert.ok(await Ball.countDocuments({ matchId: "demo" }) >= 1);
+      } finally {
+        stop();
+      }
+      const afterStop = await Ball.countDocuments({ matchId: "demo" });
+      await wait(250);
+      assert.equal(await Ball.countDocuments({ matchId: "demo" }), afterStop);
+    });
+
     await t.test("prediction submissions reserve an open window, lock on first ball and score once", async () => {
       await resetDemo();
       const fan = await request(app).post("/api/auth/signup").send({
@@ -230,11 +378,20 @@ test("demo API, simulator, predictions, chat, and raw WebSocket integration", as
       }).expect(201);
       const headers = { Authorization: `Bearer ${fan.body.token}` };
       const payload = { cycle: 1, innings: 1, over: 1, bucket: "0-5" };
+      const openedAt = new Date();
+      await PredictionWindow.updateOne(
+        { matchId: "demo", cycle: 1, innings: 1, over: 1 },
+        { $set: { status: "open", pending: 0, openedAt, closesAt: new Date(openedAt.getTime() + 5000) } }
+      );
       const submissions = await Promise.all([
         request(app).post("/api/matches/demo/predictions").set(headers).send(payload),
         request(app).post("/api/matches/demo/predictions").set(headers).send(payload)
       ]);
       assert.deepEqual(submissions.map(response => response.status).sort(), [201, 409]);
+      await PredictionWindow.updateOne(
+        { matchId: "demo", cycle: 1, innings: 1, over: 1 },
+        { $set: { closesAt: new Date(Date.now() - 1000) } }
+      );
       await generateBall("demo", hub, () => 0.4);
       await request(app).post("/api/matches/demo/predictions")
         .set(headers).send(payload).expect(423);

@@ -6,10 +6,17 @@ import User from "../models/User.js";
 import { generateBallCommentary } from "../services/ai.js";
 import { bucketRuns, calculateScore, predictionPoints } from "../utils/scoring.js";
 import { broadcastBall } from "../sockets/socket.js";
+import {
+  broadcastPredictionWindow,
+  ensurePredictionWindow,
+  lockPredictionWindow,
+  openPredictionWindow
+} from "../utils/predictionWindow.js";
 
 const MATCH_ID = "demo";
+const BALL_INTERVAL_MS = 3_000;
+const WINDOW_POLL_MAX_MS = 1_000;
 const CYCLE_INTERVAL_MS = 8_000;
-const DEFAULT_PREDICTION_WINDOW_MS = 15_000;
 const BATTERS = [
   "Rohit Sharma", "Shubman Gill", "Virat Kohli", "Suryakumar Yadav",
   "Hardik Pandya", "Ravindra Jadeja", "Rishabh Pant", "Axar Patel",
@@ -21,6 +28,8 @@ const BOWLERS = [
 ];
 
 let running = false;
+let stopRequested = false;
+let startingPromise = null;
 let simulatorTimer;
 const generationQueues = new Map();
 
@@ -36,55 +45,6 @@ function makeInnings(number, battingTeam, bowlingTeam, target = null) {
     target,
     status: "live"
   };
-}
-
-function predictionWindowMs() {
-  const configured = Number(process.env.PREDICTION_WINDOW_MS);
-  return Number.isFinite(configured) && configured > 0
-    ? configured
-    : DEFAULT_PREDICTION_WINDOW_MS;
-}
-
-async function ensurePredictionWindow(matchId, cycle, innings, over) {
-  const existing = await PredictionWindow.findOne({
-    matchId, cycle, innings, over
-  });
-  if (existing) {
-    if (existing.status === "open" && (!existing.openedAt || !existing.closesAt)) {
-      const openedAt = new Date();
-      existing.openedAt = openedAt;
-      existing.closesAt = new Date(openedAt.getTime() + predictionWindowMs());
-      await existing.save();
-    }
-    return existing;
-  }
-  const openedAt = new Date();
-  return PredictionWindow.create({
-    matchId,
-    cycle,
-    innings,
-    over,
-    status: "open",
-    pending: 0,
-    openedAt,
-    closesAt: new Date(openedAt.getTime() + predictionWindowMs())
-  });
-}
-
-async function openPredictionWindow(matchId, cycle, innings, over) {
-  const openedAt = new Date();
-  await PredictionWindow.findOneAndUpdate(
-    { matchId, cycle, innings, over },
-    {
-      $set: {
-        status: "open",
-        pending: 0,
-        openedAt,
-        closesAt: new Date(openedAt.getTime() + predictionWindowMs())
-      }
-    },
-    { upsert: true, new: true, setDefaultsOnInsert: true }
-  );
 }
 
 async function refreshCurrentInnings(match) {
@@ -133,7 +93,7 @@ export async function ensureDemoMatch() {
         match.status = "live";
         match.result = "";
         match.cycleCompletedAt = null;
-      } else {
+      } else if (legacyScore.wickets >= 10 || legacyScore.legalBalls >= match.oversLimit * 6) {
         Object.assign(match.innings[0], legacyScore);
         match.innings[0].status = "finished";
         match.innings.push(makeInnings(2, match.teams[1], match.teams[0], legacyScore.runs + 1));
@@ -156,18 +116,73 @@ export async function ensureDemoMatch() {
   return match;
 }
 
+async function nextTickDelayMs(matchId) {
+  const match = await Match.findOne({ matchId }).select("cycle currentInnings innings status cycleCompletedAt").lean();
+  if (!match) return BALL_INTERVAL_MS;
+  if (match.status === "finished") {
+    const elapsed = Date.now() - new Date(match.cycleCompletedAt || 0).getTime();
+    return Math.min(Math.max(50, CYCLE_INTERVAL_MS - elapsed), BALL_INTERVAL_MS);
+  }
+  if (match.status !== "live") return WINDOW_POLL_MAX_MS;
+  const current = match.innings.find(item => item.innings === match.currentInnings);
+  if (!current) return BALL_INTERVAL_MS;
+  const over = Math.floor(current.legalBalls / 6) + 1;
+  const window = await PredictionWindow.findOne({
+    matchId,
+    cycle: match.cycle,
+    innings: match.currentInnings,
+    over
+  }).select("status closesAt").lean();
+  if (window?.status === "open" && window.closesAt) {
+    const remaining = new Date(window.closesAt).getTime() - Date.now();
+    if (remaining > 0) return Math.min(Math.max(20, remaining + 15), WINDOW_POLL_MAX_MS);
+    return 20;
+  }
+  return BALL_INTERVAL_MS;
+}
+
 export async function startDemoSimulator(hub) {
-  if (running) return () => {};
-  await ensureDemoMatch();
-  running = true;
-  simulatorTimer = setInterval(() => {
-    generateBall(MATCH_ID, hub).catch(error => console.error("Simulator error:", error.message));
-  }, 3000);
-  return () => {
-    clearInterval(simulatorTimer);
+  const stop = () => {
+    stopRequested = true;
+    clearTimeout(simulatorTimer);
     simulatorTimer = undefined;
     running = false;
   };
+  if (running || startingPromise) return stop;
+  stopRequested = false;
+  startingPromise = ensureDemoMatch();
+  try {
+    await startingPromise;
+  } finally {
+    startingPromise = null;
+  }
+  if (stopRequested) return stop;
+  running = true;
+
+  const scheduleNext = delay => {
+    if (stopRequested || !running) return;
+    clearTimeout(simulatorTimer);
+    simulatorTimer = setTimeout(async () => {
+      let delayMs = BALL_INTERVAL_MS;
+      try {
+        await generateBall(MATCH_ID, hub);
+        if (stopRequested || !running) return;
+        delayMs = await nextTickDelayMs(MATCH_ID);
+      } catch (error) {
+        console.error("Simulator error:", error.message);
+      }
+      scheduleNext(delayMs);
+    }, delay);
+  };
+
+  let initialDelay = BALL_INTERVAL_MS;
+  try {
+    initialDelay = await nextTickDelayMs(MATCH_ID);
+  } catch (error) {
+    console.error("Simulator scheduling error:", error.message);
+  }
+  scheduleNext(initialDelay);
+  return stop;
 }
 
 export async function generateBall(matchId, hub, random = Math.random) {
@@ -190,29 +205,19 @@ async function beginNextCycle(match, hub) {
   match.result = "";
   match.cycleCompletedAt = null;
   await match.save();
-  await openPredictionWindow(match.matchId, match.cycle, 1, 1);
+  const nextWindow = await openPredictionWindow(match.matchId, match.cycle, 1, 1);
   hub?.broadcast(match.matchId, { type: "match", match: match.toObject() });
+  broadcastPredictionWindow(hub, nextWindow);
 }
 
-async function closePredictionWindow(matchId, cycle, innings, over) {
-  const query = { matchId, cycle, innings, over };
-  await ensurePredictionWindow(matchId, cycle, innings, over);
-  await PredictionWindow.updateOne({ ...query, status: "open" }, { $set: { status: "locked" } });
-  let window = await PredictionWindow.findOne(query).lean();
-  while (window?.pending > 0) {
-    await new Promise(resolve => setTimeout(resolve, 5));
-    window = await PredictionWindow.findOne(query).lean();
-  }
-}
-
-async function preparePredictionWindow(matchId, cycle, innings, over) {
-  let window = await ensurePredictionWindow(matchId, cycle, innings, over);
+async function preparePredictionWindow(matchId, cycle, innings, over, hub) {
+  const window = await ensurePredictionWindow(matchId, cycle, innings, over, { hub });
   const now = Date.now();
-  if (window.status === "open") {
+  if (window?.status === "open") {
     const closesAt = window.closesAt ? new Date(window.closesAt).getTime() : now;
     if (closesAt > now) return false;
   }
-  await closePredictionWindow(matchId, cycle, innings, over);
+  await lockPredictionWindow(matchId, cycle, innings, over, { hub, waitForPending: true });
   return true;
 }
 
@@ -237,6 +242,7 @@ function randomDelivery(random) {
 async function transitionInnings(match, hub) {
   const completed = match.innings.find(innings => innings.innings === match.currentInnings);
   completed.status = "finished";
+  let nextWindow = null;
   if (match.currentInnings === 1) {
     const target = completed.runs + 1;
     match.currentInnings = 2;
@@ -244,7 +250,7 @@ async function transitionInnings(match, hub) {
     match.status = "innings-break";
     match.result = `Target ${target}`;
     await match.save();
-    await openPredictionWindow(match.matchId, match.cycle, 2, 1);
+    nextWindow = await openPredictionWindow(match.matchId, match.cycle, 2, 1);
     match.status = "live";
     await match.save();
   } else {
@@ -262,6 +268,7 @@ async function transitionInnings(match, hub) {
   }
   await match.save();
   hub?.broadcast(match.matchId, { type: "match", match: match.toObject() });
+  if (nextWindow) broadcastPredictionWindow(hub, nextWindow);
 }
 
 async function createBall(matchId, hub, random) {
@@ -282,7 +289,7 @@ async function createBall(matchId, hub, random) {
   const inningsNumber = match.currentInnings;
   const previousLegal = await Ball.countDocuments({ matchId, cycle, innings: inningsNumber, legal: true });
   const over = Math.floor(previousLegal / 6) + 1;
-  const canGenerate = await preparePredictionWindow(matchId, cycle, inningsNumber, over);
+  const canGenerate = await preparePredictionWindow(matchId, cycle, inningsNumber, over, hub);
   if (!canGenerate) return null;
 
   const lastBall = await Ball.findOne({ matchId, cycle, innings: inningsNumber }).sort({ seq: -1 }).lean();
@@ -338,14 +345,16 @@ async function createBall(matchId, hub, random) {
 
   const targetReached = inningsNumber === 2 && current.runs >= current.target;
   const inningsComplete = targetReached || current.wickets >= 10 || current.legalBalls >= match.oversLimit * 6;
+  let nextWindow = null;
   if (inningsComplete) {
     await transitionInnings(match, hub);
   } else if (completedOver) {
-    await openPredictionWindow(matchId, cycle, inningsNumber, over + 1);
+    nextWindow = await openPredictionWindow(matchId, cycle, inningsNumber, over + 1);
   }
 
   if (delivery.legal && current.legalBalls % 6 === 0) {
     hub?.broadcast(matchId, { type: "match", match: match.toObject() });
+    if (nextWindow) broadcastPredictionWindow(hub, nextWindow);
   }
 
   generateBallCommentary(ball.toObject()).then(async commentary => {

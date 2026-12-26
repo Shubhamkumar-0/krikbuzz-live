@@ -40,7 +40,7 @@ The browser stores only a bounded recent-ball window for display. It uses the RE
 
 ## Prediction concurrency and scoring
 
-`PredictionWindow` has a unique key on match, cycle, innings, and over. A request reserves an open window atomically by incrementing `pending`; the simulator atomically locks that window before its first delivery and waits for reservations to finish. A unique `Prediction` key prevents duplicate user submissions within the same cycle/window. Completed-over runs are bucketed and scored, and the leaderboard is filtered to the active cycle.
+`PredictionWindow` has a unique key on match, cycle, innings, and over, along with server-authoritative `openedAt` and `closesAt` timestamps (defaulting to a 15-second window via `PREDICTION_WINDOW_MS`). The simulator uses non-overlapping `setTimeout` scheduling to keep each new over paused until its prediction window closes, then atomically locks the window before its first delivery and waits for in-flight reservations to finish. A prediction request reserves an open, unexpired window atomically by incrementing `pending`; window state changes and snapshots on WebSocket connect are broadcast as `predictionWindow` events. A unique `Prediction` key prevents duplicate user submissions within the same cycle/window. Completed-over runs are bucketed and scored, and the leaderboard is filtered to the active cycle.
 
 The database guards duplicate windows and predictions. The simulator's delivery queue and chat rate-limit map are process-local, so this demo should run as one backend instance; distributed multi-instance sequencing and rate limiting are not claimed.
 
