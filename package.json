@@ -5,6 +5,9 @@
   "scripts": {
     "dev": "concurrently -n server,client -c blue,cyan \"npm run dev --workspace backend\" \"npm run dev --workspace frontend\"",
     "build": "npm run build --workspace frontend",
+    "start": "npm run start --workspace backend",
+    "render:build": "npm install && npm run build",
+    "render:start": "npm start",
     "test": "npm run test --workspace backend"
   },
   "devDependencies": { "concurrently": "^9.1.2" }

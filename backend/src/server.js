@@ -44,6 +44,11 @@ export async function createApp({ startServices = true } = {}) {
     return generateBall("demo", hub);
   }));
   if (startServices) app.locals.stopSimulator = await startDemoSimulator(hub);
+  if (process.env.NODE_ENV === "production") {
+    const frontendDist = resolve(dirname(fileURLToPath(import.meta.url)), "../../frontend/dist");
+    app.use(express.static(frontendDist));
+    app.get("*", (req, res) => res.sendFile(resolve(frontendDist, "index.html")));
+  }
   return { app, server, hub };
 }
 
