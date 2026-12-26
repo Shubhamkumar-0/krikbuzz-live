@@ -58,7 +58,9 @@ async function resetDemo() {
 test("demo API, simulator, predictions, chat, and raw WebSocket integration", async t => {
   const previousSecret = process.env.JWT_SECRET;
   const previousAiKey = process.env.AI_API_KEY;
+  const previousPredictionWindow = process.env.PREDICTION_WINDOW_MS;
   process.env.JWT_SECRET = "integration-test-secret";
+  process.env.PREDICTION_WINDOW_MS = "1";
   delete process.env.AI_API_KEY;
   const databaseName = `krikbuzz_test_${process.pid}_${Date.now()}`;
   const uri = process.env.MONGODB_TEST_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/krikbuzz";
@@ -332,5 +334,7 @@ test("demo API, simulator, predictions, chat, and raw WebSocket integration", as
     else process.env.JWT_SECRET = previousSecret;
     if (previousAiKey === undefined) delete process.env.AI_API_KEY;
     else process.env.AI_API_KEY = previousAiKey;
+    if (previousPredictionWindow === undefined) delete process.env.PREDICTION_WINDOW_MS;
+    else process.env.PREDICTION_WINDOW_MS = previousPredictionWindow;
   }
 });

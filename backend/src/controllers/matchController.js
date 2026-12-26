@@ -7,6 +7,13 @@ import { calculateScore } from "../utils/scoring.js";
 import { generateBallCommentary, generateGroundedAnswer, moderateText } from "../services/ai.js";
 import PredictionWindow from "../models/PredictionWindow.js";
 
+function predictionWindowMs() {
+  const configured = Number(process.env.PREDICTION_WINDOW_MS);
+  return Number.isFinite(configured) && configured > 0
+    ? configured
+    : 15_000;
+}
+
 export async function listMatches(req, res) {
   res.json(await Match.find({ matchId: "demo" }).sort({ createdAt: -1 }));
 }
@@ -105,28 +112,46 @@ export async function predict(req, res) {
   const currentOver = Math.floor(current.legalBalls / 6) + 1;
   if (over !== currentOver) return res.status(423).json({ message: "Predictions are only open for the upcoming over" });
   const windowQuery = { matchId: match.matchId, cycle, innings, over };
-  try {
-    await PredictionWindow.findOneAndUpdate(
-      windowQuery,
-      { $setOnInsert: { status: "open", pending: 0 } },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
-    );
-  } catch (error) {
-    if (error.code !== 11000) throw error;
+  const now = new Date();
+  let window = await PredictionWindow.findOne(windowQuery);
+  if (!window) {
+    window = await PredictionWindow.create({
+      ...windowQuery,
+      status: "open",
+      pending: 0,
+      openedAt: now,
+      closesAt: new Date(now.getTime() + predictionWindowMs())
+    });
+  } else if (window.status === "open" && (!window.openedAt || !window.closesAt)) {
+    window.openedAt = now;
+    window.closesAt = new Date(now.getTime() + predictionWindowMs());
+    await window.save();
   }
-  const reserved = await PredictionWindow.findOneAndUpdate(
-    { ...windowQuery, status: "open" },
+  if (window.status !== "open" || !window.closesAt || window.closesAt.getTime() <= Date.now()) {
+    await PredictionWindow.updateOne(windowQuery, { $set: { status: "locked" } });
+    return res.status(423).json({ message: "Predictions are locked for this over" });
+  }
+  try {
+    const reserved = await PredictionWindow.findOneAndUpdate(
+    {
+      ...windowQuery,
+      status: "open",
+      closesAt: { $gt: new Date() }
+    },
     { $inc: { pending: 1 } },
     { new: true }
-  );
-  if (!reserved) return res.status(423).json({ message: "Predictions are locked for this over" });
-  try {
-    await Prediction.create({ userId: req.user._id, matchId: match.matchId, cycle, innings, over, bucket });
+    );
+    if (!reserved) return res.status(423).json({ message: "Predictions are locked for this over" });
+    try {
+      await Prediction.create({ userId: req.user._id, matchId: match.matchId, cycle, innings, over, bucket });
+    } catch (error) {
+      if (error.code === 11000) return res.status(409).json({ message: "Prediction already submitted" });
+      throw error;
+    } finally {
+      await PredictionWindow.updateOne(windowQuery, { $inc: { pending: -1 } });
+    }
   } catch (error) {
-    if (error.code === 11000) return res.status(409).json({ message: "Prediction already submitted" });
     throw error;
-  } finally {
-    await PredictionWindow.updateOne(windowQuery, { $inc: { pending: -1 } });
   }
   res.status(201).json({ cycle, innings, over, bucket });
 }
@@ -145,12 +170,27 @@ export async function myPrediction(req, res) {
   }).lean();
   const window = await PredictionWindow.findOne({
     matchId: match.matchId, cycle: match.cycle, innings: match.currentInnings, over
-  }).select("status").lean();
+  }).select("status openedAt closesAt").lean();
+  const now = Date.now();
+  const closesAt = window?.closesAt ? new Date(window.closesAt).getTime() : null;
+  const locked = window?.status === "locked" || (closesAt !== null && closesAt <= now);
+  if (locked && window?.status !== "locked") {
+    await PredictionWindow.updateOne({
+      matchId: match.matchId,
+      cycle: match.cycle,
+      innings: match.currentInnings,
+      over
+    }, { $set: { status: "locked" } });
+  }
   res.json({
     cycle: match.cycle,
     innings: match.currentInnings,
     over,
-    locked: window?.status === "locked",
+    status: locked ? "locked" : "open",
+    openedAt: window?.openedAt ? new Date(window.openedAt).toISOString() : null,
+    closesAt: window?.closesAt ? new Date(window.closesAt).toISOString() : null,
+    serverTime: new Date().toISOString(),
+    locked,
     prediction: prediction ? { bucket: prediction.bucket, points: prediction.points, scored: prediction.scored } : null
   });
 }

@@ -83,6 +83,8 @@ export default function MatchPage() {
   const [leaderboard, setLeaderboard] = useState([]);
   const [messages, setMessages] = useState([]);
   const [prediction, setPrediction] = useState(null);
+  const [predictionCountdown, setPredictionCountdown] = useState(0);
+  const [serverTimeOffset, setServerTimeOffset] = useState(0);
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [chatText, setChatText] = useState("");
@@ -97,6 +99,7 @@ export default function MatchPage() {
   const pendingBalls = useRef(new Map());
   const gapRecovery = useRef(null);
   const socketRef = useRef(null);
+  const countdownExpiredRef = useRef("");
 
   useEffect(() => {
     if (loading || !location.hash) return;
@@ -114,10 +117,35 @@ export default function MatchPage() {
     try {
       const { data } = await api.get(`/api/matches/${id}/predictions/me`);
       setPrediction(data);
+      if (data.serverTime) {
+        setServerTimeOffset(new Date(data.serverTime).getTime() - Date.now());
+      }
     } catch (error) {
       setNotice(error.response?.data?.message || "Prediction status could not be loaded.");
     }
   }, [id, user]);
+
+  useEffect(() => {
+    if (!prediction?.closesAt || prediction.status !== "open") {
+      setPredictionCountdown(0);
+      countdownExpiredRef.current = "";
+      return undefined;
+    }
+    const expiresAt = new Date(prediction.closesAt).getTime();
+    countdownExpiredRef.current = "";
+    const updateCountdown = () => {
+      const serverNow = Date.now() + serverTimeOffset;
+      const remaining = Math.max(0, Math.ceil((expiresAt - serverNow) / 1000));
+      setPredictionCountdown(remaining);
+      if (remaining === 0 && countdownExpiredRef.current !== prediction.closesAt) {
+        countdownExpiredRef.current = prediction.closesAt;
+        refreshPrediction();
+      }
+    };
+    updateCountdown();
+    const timer = setInterval(updateCountdown, 250);
+    return () => clearInterval(timer);
+  }, [prediction?.closesAt, prediction?.status, serverTimeOffset, refreshPrediction]);
 
   const receiveBalls = useCallback(incoming => {
     for (const ball of incoming) {
@@ -354,14 +382,15 @@ export default function MatchPage() {
   async function predict(bucket) {
     const activeMatch = matchRef.current;
     const innings = currentInnings(activeMatch);
-    if (!activeMatch || !innings || predictionBusy || prediction?.locked || prediction?.prediction) return;
-    const over = Math.floor((innings.legalBalls || 0) / 6) + 1;
+    if (!activeMatch || !innings || predictionBusy || prediction?.locked ||
+      prediction?.status !== "open" || predictionCountdown <= 0 || prediction?.prediction) return;
+    const over = prediction?.over || Math.floor((innings.legalBalls || 0) / 6) + 1;
     setPredictionBusy(true);
     setNotice("");
     try {
       await api.post(`/api/matches/${id}/predictions`, {
-        cycle: activeMatch.cycle,
-        innings: activeMatch.currentInnings,
+        cycle: prediction?.cycle || activeMatch.cycle,
+        innings: prediction?.innings || activeMatch.currentInnings,
         over,
         bucket
       });
@@ -400,7 +429,8 @@ export default function MatchPage() {
   const legalBallsInOver = overBalls.filter(ball => ball.legal).length;
   const pendingSlots = match.status === "live" ? Math.max(0, 6 - legalBallsInOver) : 0;
   const overRuns = overBalls.reduce((total, ball) => total + ball.runs + ball.extras, 0);
-  const predictionLocked = prediction?.locked || prediction?.prediction || match.status !== "live";
+  const predictionLocked = prediction?.locked || prediction?.status !== "open" ||
+    predictionCountdown <= 0 || prediction?.prediction || match.status !== "live";
   const inningsLabel = match.currentInnings === 1 ? "1ST INNINGS" : "2ND INNINGS";
   const targetForDisplay = innings?.target;
 
@@ -520,6 +550,10 @@ export default function MatchPage() {
         <section id="predictions" className="card prediction-card anchor-section">
           <div className="card-heading"><div><span className="eyebrow">MAKE YOUR CALL</span><h2><Target size={18}/> Next-over prediction</h2></div></div>
           <p>Choose the total runs for over {prediction?.over || (Math.floor(score.legalBalls / 6) + 1)}.</p>
+          {prediction?.status === "open" && <div className="prediction-window" role="timer" aria-live="polite">
+            <span>Prediction window</span>
+            <strong>{predictionCountdown > 0 ? `${predictionCountdown}s remaining` : "Locking..."}</strong>
+          </div>}
           {user ? <div className="prediction-options">{["0-5", "6-10", "11+"].map(bucket =>
             <button key={bucket} disabled={predictionBusy || predictionLocked} aria-pressed={prediction?.prediction?.bucket === bucket}
               onClick={() => predict(bucket)}><strong>{bucket}</strong><span>runs</span>

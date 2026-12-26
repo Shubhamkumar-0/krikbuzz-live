@@ -82,6 +82,7 @@ Simple flow:
 3. The WebSocket sends the new ball to open browsers.
 4. React updates the score and match centre immediately.
 5. If a browser disconnects, it reconnects using the last ball number it received.
+6. Before every new over, delivery generation pauses for a server-controlled 15-second prediction window.
 
 For a detailed technical explanation, read [ARCHITECTURE.md](./ARCHITECTURE.md).
 
@@ -218,6 +219,7 @@ Create values in `.env`, but never share real passwords or API keys in GitHub.
 | `PORT` | Backend port | `5000` |
 | `CORS_ORIGIN` | Allowed website address | `http://localhost:5173` |
 | `VITE_API_URL` | Frontend backend address | `http://localhost:5000` |
+| `PREDICTION_WINDOW_MS` | Prediction window duration before each new over | `15000` |
 | `NODE_ENV` | Production mode | `production` |
 | `AI_PROVIDER` | Optional AI provider | `groq` or `openrouter` |
 | `AI_API_KEY` | Optional provider key | `<provider-api-key>` |

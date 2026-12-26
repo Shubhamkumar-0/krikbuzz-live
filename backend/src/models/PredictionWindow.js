@@ -6,6 +6,8 @@ const predictionWindowSchema = new mongoose.Schema({
   innings: { type: Number, required: true },
   over: { type: Number, required: true },
   status: { type: String, enum: ["open", "locked"], default: "open" },
+  openedAt: { type: Date, default: null },
+  closesAt: { type: Date, default: null },
   pending: { type: Number, default: 0 }
 }, { timestamps: true });
 
