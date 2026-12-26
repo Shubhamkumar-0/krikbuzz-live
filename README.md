@@ -110,7 +110,7 @@ For a detailed technical explanation, read [ARCHITECTURE.md](./ARCHITECTURE.md).
 
 - Runs, wickets, extras, overs, and run rate
 - Current batter and bowler figures
-- Recent deliveries and over information
+- Recent deliveries and over information (legal ball numbers stay within `.1`–`.6`; wides and no-balls add runs/extras without incrementing the legal ball count)
 - Boundaries and strike rate
 
 ### Predictions
@@ -124,6 +124,8 @@ Signed-in users can choose:
 | `11+` | 11 or more runs |
 
 An exact prediction gets 10 points. An adjacent prediction bucket gets 3 points. A prediction in the remaining bucket gets 0 points.
+
+Each prediction window stays open for 15 seconds before a new over begins, with a server-controlled countdown synced over WebSocket. Signed-in users can also view their **Your predictions** history for the current cycle, including their pick, actual over runs/bucket, status (`Exact`, `Close`, `Miss`, or `Pending`), points earned, and total points.
 
 ### Fan chat
 
@@ -263,9 +265,9 @@ Create a production frontend build:
 npm run build
 ```
 
-The test suite covers authentication, match simulation, score calculations, predictions, chat, Q&A, REST delivery history, WebSocket replay, and multiple WebSocket clients. MongoDB integration tests need a test MongoDB database.
+The test suite covers authentication, match simulation, score calculations, legal ball numbering, prediction windows, prediction history, chat, Q&A, REST delivery history, WebSocket replay, prediction-window WebSocket sync, and multiple WebSocket clients. MongoDB integration tests need a test MongoDB database.
 
-The existing suite was verified with 21 passing tests.
+The existing suite was verified with 26 passing tests.
 
 ## Deployment
 
@@ -296,7 +298,7 @@ Before deployment, set `MONGODB_URI`, `JWT_SECRET`, `NODE_ENV`, `CORS_ORIGIN`, a
 - AI is optional. Without it, the app uses deterministic fallback text.
 - The simulator should run on only one backend instance.
 - Delivery sequencing and chat rate limiting are process-local.
-- Only ball events are replayed after WebSocket reconnection.
+- Only ball events are replayed after WebSocket reconnection; the server also sends the current prediction window snapshot on connect, and the client refreshes match, prediction, leaderboard, and chat state on reconnect.
 - A separate historical scorecard and real cricket fixture feed are not implemented.
 - An admin cannot be created through public signup.
 
