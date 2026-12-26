@@ -13,10 +13,20 @@ function factualCommentaryChoices(ball) {
   const summary = `${runs} run${runs === 1 ? "" : "s"}`;
   const wicket = ball.wicket ? " and a wicket" : "";
   const legality = ball.legal === false ? `; ${ball.extraType || "extra"} delivery` : "";
-  return [
+  const choices = [
     `${summary}${wicket} from the delivery${legality}.`,
     `This delivery adds ${summary}${wicket}${legality}.`
   ];
+  if (ball.striker && ball.wicket) {
+    choices.push(`${ball.striker} is out (${ball.wicketType || "wicket"}).`);
+  } else if (ball.bowler && ball.extraType === "wide") {
+    choices.push(`${ball.bowler} bowls a wide; ${summary} added.`);
+  } else if (["bye", "leg-bye"].includes(ball.extraType)) {
+    choices.push(`${summary} added as ${ball.extraType}.`);
+  } else if (ball.striker && ball.bowler) {
+    choices.push(`${ball.striker} scores ${Number(ball.runs || 0)} run${Number(ball.runs || 0) === 1 ? "" : "s"} off ${ball.bowler}.`);
+  }
+  return choices;
 }
 
 export async function generateBallCommentary(ball) {

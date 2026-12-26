@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 
 const ballSchema = new mongoose.Schema({
   matchId: { type: String, required: true, index: true },
+  cycle: { type: Number, default: 1 },
   innings: { type: Number, required: true },
   seq: { type: Number, required: true },
   over: { type: Number, required: true },
@@ -10,7 +11,13 @@ const ballSchema = new mongoose.Schema({
   extras: { type: Number, default: 0 },
   extraType: { type: String, enum: ["none", "wide", "no-ball", "bye", "leg-bye"], default: "none" },
   wicket: { type: Boolean, default: false },
+  wicketType: { type: String, default: "" },
+  strikeRotation: { type: Boolean, default: false },
   legal: { type: Boolean, default: true },
+  striker: { type: String, default: "" },
+  nonStriker: { type: String, default: "" },
+  bowler: { type: String, default: "" },
+  facedBall: { type: Boolean, default: true },
   commentary: String
 }, { timestamps: true });
 

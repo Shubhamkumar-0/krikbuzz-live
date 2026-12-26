@@ -1,58 +1,91 @@
-import { Server } from "socket.io";
+import { WebSocketServer, WebSocket } from "ws";
 import Ball from "../models/Ball.js";
 
-export function broadcastBall(io, matchId, event) {
-  const room = io.sockets.adapter.rooms.get(`match:${matchId}`);
-  if (!room) return;
-  for (const socketId of room) {
-    const socket = io.sockets.sockets.get(socketId);
-    if (!socket) continue;
-    if (socket.data.recovering) socket.data.pendingBalls.push(event);
-    else socket.emit("ball", event);
+function send(socket, message) {
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+}
+
+export function broadcastBall(hub, matchId, event) {
+  if (!hub) return;
+  for (const client of hub.clients) {
+    if (client.matchId !== matchId || client.readyState !== WebSocket.OPEN) continue;
+    if (client.recovering) client.pendingEvents.push(event);
+    else send(client, event);
   }
 }
 
 export function createSocketServer(httpServer, corsOrigin) {
-  const io = new Server(httpServer, {
-    path: "/ws",
-    cors: { origin: corsOrigin || "*", methods: ["GET", "POST"] }
+  const server = new WebSocketServer({ noServer: true });
+  const allowedOrigins = corsOrigin === "*" ? null : new Set(String(corsOrigin || "").split(",").map(value => value.trim()));
+
+  httpServer.on("upgrade", (request, socket, head) => {
+    let url;
+    try {
+      url = new URL(request.url, "http://localhost");
+    } catch {
+      socket.destroy();
+      return;
+    }
+    if (url.pathname !== "/ws") {
+      socket.destroy();
+      return;
+    }
+    const origin = request.headers.origin;
+    if (origin && allowedOrigins && !allowedOrigins.has(origin)) {
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    server.handleUpgrade(request, socket, head, client => server.emit("connection", client, request, url));
   });
 
-  io.on("connection", async socket => {
-    const matchId = String(socket.handshake.query.matchId || "demo");
-    const since = Number(socket.handshake.query.since || 0);
+  server.on("connection", async (socket, request, url) => {
+    const matchId = url.searchParams.get("matchId");
+    const sinceText = url.searchParams.get("since") ?? "0";
+    const since = Number(sinceText);
     if (!matchId || !Number.isSafeInteger(since) || since < 0) {
-      socket.emit("recovery_error", { message: "Invalid match or sequence number" });
-      socket.disconnect(true);
+      send(socket, { type: "error", message: "matchId and a non-negative since sequence are required" });
+      socket.close(1008, "Invalid match or sequence");
       return;
     }
 
-    socket.join(`match:${matchId}`);
-    socket.data.recovering = true;
-    socket.data.pendingBalls = [];
+    socket.matchId = matchId;
+    socket.recovering = true;
+    socket.pendingEvents = [];
     try {
       const cursor = Ball.find({ matchId, seq: { $gt: since } }).sort({ seq: 1 }).lean().cursor();
       let lastSentSeq = since;
       for await (const ball of cursor) {
-        if (!socket.connected) break;
-        socket.emit("ball", { type: "ball", seq: ball.seq, ball });
+        if (socket.readyState !== WebSocket.OPEN) break;
+        send(socket, { type: "ball", seq: ball.seq, ball });
         lastSentSeq = ball.seq;
       }
-      while (socket.connected && socket.data.pendingBalls.length) {
-        const pending = socket.data.pendingBalls.splice(0).sort((left, right) => left.seq - right.seq);
+      while (socket.readyState === WebSocket.OPEN && socket.pendingEvents.length) {
+        const pending = socket.pendingEvents.splice(0);
         for (const event of pending) {
-          if (event.seq <= lastSentSeq) continue;
-          socket.emit("ball", event);
-          lastSentSeq = event.seq;
+          if (event.type === "ball" && event.seq <= lastSentSeq) continue;
+          send(socket, event);
+          if (event.type === "ball") lastSentSeq = event.seq;
         }
       }
-      socket.data.recovering = false;
-      delete socket.data.pendingBalls;
+      socket.recovering = false;
+      delete socket.pendingEvents;
     } catch (error) {
       console.error("WebSocket recovery failed:", error.message);
-      socket.emit("recovery_error", { message: "Missed-ball recovery failed" });
-      socket.disconnect(true);
+      send(socket, { type: "error", message: "Missed-ball recovery failed" });
+      socket.close(1011, "Recovery failed");
     }
   });
-  return io;
+
+  const hub = {
+    clients: server.clients,
+    broadcast(matchId, event) {
+      broadcastBall(hub, matchId, event);
+    },
+    close(callback) {
+      for (const client of server.clients) client.terminate();
+      server.close(callback);
+    }
+  };
+  return hub;
 }

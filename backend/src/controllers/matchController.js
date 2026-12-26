@@ -5,110 +5,87 @@ import ChatMessage from "../models/ChatMessage.js";
 import User from "../models/User.js";
 import { calculateScore } from "../utils/scoring.js";
 import { generateBallCommentary, generateGroundedAnswer, moderateText } from "../services/ai.js";
-import { getLiveMatchDetails, isCompletedMatchStatus } from "../services/cricketData.js";
-
-function savedProviderMatchDetails(match) {
-  const savedDetails = match.providerDetails && typeof match.providerDetails === "object"
-    ? match.providerDetails
-    : {};
-  return {
-    ...savedDetails,
-    id: match.matchId,
-    name: match.name,
-    teams: match.teams,
-    status: savedDetails.status || `Saved status: ${match.status}`,
-    isLive: false,
-    venue: savedDetails.venue || null,
-    date: savedDetails.date || null,
-    dateTimeGMT: savedDetails.dateTimeGMT || null,
-    fantasyEnabled: savedDetails.fantasyEnabled === true,
-    score: Array.isArray(savedDetails.score) ? savedDetails.score : [],
-    updatedAt: savedDetails.updatedAt || match.updatedAt,
-    scorecard: Array.isArray(savedDetails.scorecard) ? savedDetails.scorecard : [],
-    scorecardAvailable: savedDetails.scorecardAvailable === true,
-    scorecardMessage: savedDetails.scorecardMessage || "The current scorecard is unavailable while provider data cannot be refreshed.",
-    predictionAvailable: false,
-    predictionMessage: savedDetails.predictionMessage || "Predictions are disabled without current verified provider ball-by-ball data.",
-    dataFresh: false,
-    dataMessage: "Showing saved match details only. Current score and status could not be refreshed from CricketData."
-  };
-}
+import PredictionWindow from "../models/PredictionWindow.js";
 
 export async function listMatches(req, res) {
-  res.json(await Match.find().sort({ createdAt: -1 }));
-}
-
-export async function listPreviousProviderMatches(req, res) {
-  const matches = await Match.find({ source: "provider", status: "finished" })
-    .sort({ updatedAt: -1 })
-    .limit(20)
-    .lean();
-  res.json(matches.map(match => {
-    const details = match.providerDetails && typeof match.providerDetails === "object"
-      ? match.providerDetails
-      : {};
-    return {
-      ...details,
-      id: match.matchId,
-      name: match.name,
-      teams: match.teams,
-      status: details.status || "Completed",
-      isLive: false,
-      score: Array.isArray(details.score) ? details.score : [],
-      scorecard: Array.isArray(details.scorecard) ? details.scorecard : [],
-      scorecardAvailable: details.scorecardAvailable === true,
-      updatedAt: details.updatedAt || match.updatedAt
-    };
-  }));
+  res.json(await Match.find({ matchId: "demo" }).sort({ createdAt: -1 }));
 }
 
 export async function getMatch(req, res) {
   const match = await Match.findOne({ matchId: req.params.id });
   if (!match) return res.status(404).json({ message: "Match not found" });
-  const balls = await Ball.find({ matchId: match.matchId }).sort({ seq: -1 }).limit(12);
-  const inningsBalls = await Ball.find({ matchId: match.matchId, innings: match.currentInnings });
-  res.json({ ...match.toObject(), score: calculateScore(inningsBalls), recentBalls: balls.reverse() });
-}
-
-export async function getProviderMatch(req, res) {
-  const savedMatch = await Match.findOne({ matchId: req.params.id, source: "provider" });
-  let details;
-  try {
-    details = await getLiveMatchDetails(req.params.id);
-  } catch (error) {
-    console.error("Provider match details are unavailable:", error.message);
-    if (savedMatch) return res.json(savedProviderMatchDetails(savedMatch));
-    const providerBlocked = /blocked for 15 minutes/i.test(error.message);
-    return res.status(503).json({
-      message: providerBlocked
-        ? "CricketData has temporarily blocked requests for 15 minutes. Please wait for the provider cooldown to expire."
-        : "Provider match details are temporarily unavailable."
-    });
-  }
-  if (!details) {
-    if (savedMatch) return res.json(savedProviderMatchDetails(savedMatch));
-    return res.status(404).json({ message: "Provider match is no longer available from today's fixtures." });
-  }
-  const status = details.isLive ? "live" : isCompletedMatchStatus(details.status)
-    ? "finished"
-    : "scheduled";
-  await Match.findOneAndUpdate({ matchId: details.id }, {
-    $set: {
-      name: details.name,
-      teams: details.teams,
-      source: "provider",
-      status,
-      currentInnings: Math.max(details.score.length, 1),
-      providerDetails: details
+  const cycleFilter = match.cycle === 1
+    ? { $or: [{ cycle: 1 }, { cycle: { $exists: false } }] }
+    : { cycle: match.cycle };
+  const recentBalls = await Ball.find({ matchId: match.matchId, ...cycleFilter })
+    .sort({ seq: -1 }).limit(40).lean();
+  const latest = recentBalls[0] || await Ball.findOne({ matchId: match.matchId })
+    .sort({ seq: -1 }).select("seq").lean();
+  const current = match.innings.find(innings => innings.innings === match.currentInnings);
+  const cycleBalls = await Ball.find({
+    matchId: match.matchId,
+    cycle: match.cycle,
+    innings: match.currentInnings
+  }).lean();
+  const batters = new Map();
+  const bowlers = new Map();
+  for (const ball of cycleBalls) {
+    if (ball.striker) {
+      const stats = batters.get(ball.striker) || { name: ball.striker, runs: 0, balls: 0, fours: 0, sixes: 0, dismissals: 0 };
+      stats.runs += ball.runs;
+      stats.balls += ball.facedBall ? 1 : 0;
+      stats.fours += ball.runs === 4 ? 1 : 0;
+      stats.sixes += ball.runs === 6 ? 1 : 0;
+      stats.dismissals += ball.wicket ? 1 : 0;
+      batters.set(ball.striker, stats);
     }
-  }, { upsert: true, runValidators: true, setDefaultsOnInsert: true });
-  res.json(details);
+    if (ball.bowler) {
+      const stats = bowlers.get(ball.bowler) || { name: ball.bowler, legalBalls: 0, runsConceded: 0, wickets: 0 };
+      stats.legalBalls += ball.legal ? 1 : 0;
+      stats.runsConceded += ball.runs + (["bye", "leg-bye"].includes(ball.extraType) ? 0 : ball.extras);
+      stats.wickets += ball.wicket && ball.wicketType !== "run out" ? 1 : 0;
+      bowlers.set(ball.bowler, stats);
+    }
+  }
+  const playerStats = {
+    batters: [...batters.values()].map(player => ({
+      ...player,
+      strikeRate: player.balls ? (player.runs * 100 / player.balls).toFixed(2) : "0.00"
+    })).sort((left, right) => right.runs - left.runs),
+    bowlers: [...bowlers.values()].map(player => ({
+      ...player,
+      overs: `${Math.floor(player.legalBalls / 6)}.${player.legalBalls % 6}`,
+      economy: player.legalBalls ? (player.runsConceded * 6 / player.legalBalls).toFixed(2) : "0.00"
+    })).sort((left, right) => right.wickets - left.wickets || left.runsConceded - right.runsConceded)
+  };
+  res.json({
+    ...match.toObject(),
+    score: current ? {
+      runs: current.runs,
+      wickets: current.wickets,
+      legalBalls: current.legalBalls,
+      extras: current.extras,
+      overs: `${Math.floor(current.legalBalls / 6)}.${current.legalBalls % 6}`,
+      runRate: current.legalBalls ? (current.runs * 6 / current.legalBalls).toFixed(2) : "0.00"
+    } : calculateScore([]),
+    recentBalls: recentBalls.reverse(),
+    lastSeq: latest?.seq || 0,
+    playerStats
+  });
 }
 
 export async function getBalls(req, res) {
   const since = Number(req.query.since || 0);
   if (!Number.isSafeInteger(since) || since < 0) return res.status(400).json({ message: "since must be a non-negative sequence number" });
-  const balls = await Ball.find({ matchId: req.params.id, seq: { $gt: since } }).sort({ seq: 1 }).limit(1000);
+  const query = Ball.find({ matchId: req.params.id, seq: { $gt: since } }).sort({ seq: 1 });
+  if (req.query.limit !== undefined) {
+    const limit = Number(req.query.limit);
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000) {
+      return res.status(400).json({ message: "limit must be an integer between 1 and 1000" });
+    }
+    query.limit(limit);
+  }
+  const balls = await query;
   res.json({ balls });
 }
 
@@ -120,27 +97,68 @@ export async function predict(req, res) {
   }
   const match = await Match.findOne({ matchId: req.params.id });
   if (!match) return res.status(404).json({ message: "Match not found" });
-  if (match.source === "provider") {
-    return res.status(423).json({ message: "Predictions require verified provider ball-by-ball data, which is unavailable for this match." });
+  const cycle = req.body?.cycle ?? match.cycle;
+  const current = match.innings.find(item => item.innings === match.currentInnings);
+  if (match.status !== "live" || cycle !== match.cycle || innings !== match.currentInnings || !current) {
+    return res.status(423).json({ message: "Predictions are only open for the current live innings" });
   }
-  if (innings !== match.currentInnings) return res.status(400).json({ message: "Predictions are only available for the current innings" });
-  const legalBalls = await Ball.countDocuments({ matchId: match.matchId, innings, legal: true });
-  const currentOver = Math.floor(legalBalls / 6) + 1;
+  const currentOver = Math.floor(current.legalBalls / 6) + 1;
   if (over !== currentOver) return res.status(423).json({ message: "Predictions are only open for the upcoming over" });
-  const ballCount = await Ball.countDocuments({ matchId: match.matchId, innings, over });
-  if (ballCount > 0) return res.status(423).json({ message: "Predictions are locked for this over" });
+  const windowQuery = { matchId: match.matchId, cycle, innings, over };
   try {
-    await Prediction.create({ userId: req.user._id, matchId: match.matchId, innings, over, bucket });
+    await PredictionWindow.findOneAndUpdate(
+      windowQuery,
+      { $setOnInsert: { status: "open", pending: 0 } },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+  }
+  const reserved = await PredictionWindow.findOneAndUpdate(
+    { ...windowQuery, status: "open" },
+    { $inc: { pending: 1 } },
+    { new: true }
+  );
+  if (!reserved) return res.status(423).json({ message: "Predictions are locked for this over" });
+  try {
+    await Prediction.create({ userId: req.user._id, matchId: match.matchId, cycle, innings, over, bucket });
   } catch (error) {
     if (error.code === 11000) return res.status(409).json({ message: "Prediction already submitted" });
     throw error;
+  } finally {
+    await PredictionWindow.updateOne(windowQuery, { $inc: { pending: -1 } });
   }
-  res.status(201).json({ innings, over, bucket });
+  res.status(201).json({ cycle, innings, over, bucket });
+}
+
+export async function myPrediction(req, res) {
+  const match = await Match.findOne({ matchId: req.params.id });
+  if (!match) return res.status(404).json({ message: "Match not found" });
+  const current = match.innings.find(item => item.innings === match.currentInnings);
+  if (!current || match.status !== "live") {
+    return res.json({ cycle: match.cycle, innings: match.currentInnings, over: null, locked: true, prediction: null });
+  }
+  const over = Math.floor(current.legalBalls / 6) + 1;
+  const prediction = await Prediction.findOne({
+    userId: req.user._id, matchId: match.matchId, cycle: match.cycle,
+    innings: match.currentInnings, over
+  }).lean();
+  const window = await PredictionWindow.findOne({
+    matchId: match.matchId, cycle: match.cycle, innings: match.currentInnings, over
+  }).select("status").lean();
+  res.json({
+    cycle: match.cycle,
+    innings: match.currentInnings,
+    over,
+    locked: window?.status === "locked",
+    prediction: prediction ? { bucket: prediction.bucket, points: prediction.points, scored: prediction.scored } : null
+  });
 }
 
 export async function leaderboard(req, res) {
+  const match = await Match.findOne({ matchId: req.params.id }).select("cycle").lean();
   const rows = await Prediction.aggregate([
-    { $match: { matchId: req.params.id } },
+    { $match: { matchId: req.params.id, ...(match ? { cycle: match.cycle } : {}) } },
     { $group: { _id: "$userId", points: { $sum: "$points" } } },
     { $sort: { points: -1 } },
     { $limit: 50 }
@@ -187,7 +205,8 @@ export async function postChat(req, res) {
   if (!moderation.approved) return res.status(422).json({ message: moderation.reason || "Message rejected" });
   const message = await ChatMessage.create({ userId: req.user._id, matchId: req.params.id, text });
   await message.populate("userId", "name");
-  req.app.locals.io?.to(`match:${req.params.id}`).emit("chat", {
+  req.app.locals.liveHub?.broadcast(req.params.id, {
+    type: "chat",
     id: message._id,
     text: message.text,
     name: message.userId.name,
@@ -201,13 +220,41 @@ export async function askMatch(req, res) {
   if (!question) return res.status(400).json({ message: "Question is required" });
   const match = await Match.findOne({ matchId: req.params.id });
   if (!match) return res.status(404).json({ message: "Match not found" });
-  const balls = await Ball.find({ matchId: req.params.id, innings: match.currentInnings }).sort({ seq: 1 });
+  const balls = await Ball.find({ matchId: req.params.id, cycle: match.cycle, innings: match.currentInnings }).sort({ seq: 1 });
   const score = calculateScore(balls);
   const q = question.toLowerCase();
   let answer = "I can't answer that from the stored match data.";
-  const asksUnsupported = /\b(?:who|which|when|where|why|will|would|could|should|predict|prediction|expect|likely|winner|win|most|highest|lowest|average|player|batter|bowler|team|partnership|strike rate)\b/.test(q) ||
+  const asksUnsupported = /\b(?:which|when|where|why|will|would|could|should|predict|prediction|expect|likely|winner|win|average|partnership)\b/.test(q) ||
     /\bby\s+\w+/.test(q);
-  if (!asksUnsupported) {
+  const playerName = [...new Set(balls.flatMap(ball => [ball.striker, ball.bowler]).filter(Boolean))]
+    .sort((left, right) => right.length - left.length)
+    .find(name => q.includes(name.toLowerCase()));
+  if (!asksUnsupported && playerName && /\b(?:wicket|wickets|bowling|bowler|economy)\b/.test(q)) {
+    const figures = balls.filter(ball => ball.bowler === playerName);
+    const wickets = figures.filter(ball => ball.wicket && ball.wicketType !== "run out").length;
+    const legalBalls = figures.filter(ball => ball.legal).length;
+    const conceded = figures.reduce((total, ball) => total + ball.runs +
+      (["bye", "leg-bye"].includes(ball.extraType) ? 0 : ball.extras), 0);
+    answer = `${playerName} has ${wickets} bowler-credited wicket${wickets === 1 ? "" : "s"} and has conceded ${conceded} runs in ${Math.floor(legalBalls / 6)}.${legalBalls % 6} overs.`;
+  } else if (!asksUnsupported && playerName) {
+    const figures = balls.filter(ball => ball.striker === playerName);
+    const runs = figures.reduce((total, ball) => total + ball.runs, 0);
+    const faced = figures.filter(ball => ball.facedBall).length;
+    const fours = figures.filter(ball => ball.runs === 4).length;
+    const sixes = figures.filter(ball => ball.runs === 6).length;
+    const strikeRate = faced ? (runs * 100 / faced).toFixed(2) : "0.00";
+    answer = `${playerName} has scored ${runs} runs from ${faced} balls (${fours} fours, ${sixes} sixes; strike rate ${strikeRate}).`;
+  } else if (!asksUnsupported && /\b(?:top|most|highest|leading|best)\b/.test(q) && /\b(?:scorer|scoring|batter|batsman|runs)\b/.test(q)) {
+    const topScorer = await Ball.aggregate([
+      { $match: { matchId: req.params.id, cycle: match.cycle, innings: match.currentInnings, striker: { $ne: "" } } },
+      { $group: { _id: "$striker", runs: { $sum: "$runs" } } },
+      { $sort: { runs: -1, _id: 1 } },
+      { $limit: 1 }
+    ]);
+    answer = topScorer.length
+      ? `${topScorer[0]._id} is the top scorer with ${topScorer[0].runs} runs in this innings.`
+      : "No batter has scored runs in this innings yet.";
+  } else if (!asksUnsupported) {
     if (q.includes("last over") && balls.length) {
       const lastOver = balls[balls.length - 1].over;
       const runs = balls.filter(ball => ball.over === lastOver).reduce((sum, ball) => sum + ball.runs + ball.extras, 0);

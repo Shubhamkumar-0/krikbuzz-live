@@ -1,240 +1,100 @@
-# API Contract
+# API
 
-Base URL for local development: `http://localhost:5000`. JSON request bodies use `Content-Type: application/json`.
+All REST endpoints use the `/api` prefix and JSON request/response bodies. The only match provided by this application is the synthetic match with ID `demo`.
 
-## Health
+## Health and authentication
 
-`GET /api/health`
+### `GET /api/health`
 
-Response (`200`):
+Returns `{ "status": "ok" }`.
 
-```json
-{"status":"ok"}
-```
+### `POST /api/auth/signup`
 
-## Authentication
+Request: `{ "name": "A Fan", "email": "fan@example.com", "password": "at-least-6-characters" }`
 
-### Signup
+Returns `201` with `{ "token": "...", "user": { "id", "name", "email", "role" } }`. Duplicate email returns `409`.
 
-`POST /api/auth/signup`
+### `POST /api/auth/login`
 
-```json
-{"name":"Fan Name","email":"fan@example.test","password":"password123"}
-```
+Request: `{ "email": "fan@example.com", "password": "..." }`
 
-Response (`201`):
+Returns `{ "token": "...", "user": { "id", "name", "email", "role" } }`. Send the token on protected routes as `Authorization: Bearer <token>`.
 
-```json
-{"token":"<jwt>","user":{"id":"<id>","name":"Fan Name","email":"fan@example.test","role":"fan"}}
-```
+## Match and deliveries
 
-Signup always creates a `fan`; the client cannot assign itself the `admin` role.
+### `GET /api/matches`
 
-### Login
+Returns the demo match record as an array.
 
-`POST /api/auth/login`
+### `GET /api/matches/:id`
 
-```json
-{"email":"fan@example.test","password":"password123"}
-```
+Returns the match record, current innings `score`, up to 40 recent persisted `recentBalls`, global `lastSeq`, and current-innings `playerStats` (`batters` and `bowlers`). Unknown IDs return `404`.
 
-Response (`200`) has the same `{token,user}` shape as signup. Use the token as:
+### `GET /api/matches/:id/balls?since=0&limit=100`
 
-```http
-Authorization: Bearer <jwt>
-```
+Returns `{ "balls": [...] }` ordered by sequence, with every saved delivery whose `seq` is greater than `since`. `since` defaults to `0`. `limit` is optional; when supplied it must be an integer from 1 through 1000. Omit it to retrieve all later deliveries.
 
-Invalid credentials return `401`. Duplicate signup returns `409`.
-
-## Matches and deliveries
-
-### List matches
-
-`GET /api/matches`
-
-Returns an array of stored match documents.
-
-### Today's real fixtures and scores
-
-`GET /api/matches/today`
-
-This supplementary endpoint reads CricketData.org's current-match and match-list APIs. It filters fixtures to the current date in India Standard Time and returns provider-reported scores; it does not create or persist synthetic deliveries.
-
-Provider fixture snapshots are saved to MongoDB so completed games remain available in the recent-results list.
-
-With `CRICKET_API_KEY` configured, the response is:
-
-```json
-{
-  "configured": true,
-  "source": "CricketData.org",
-  "date": "2026-12-24",
-  "updatedAt": "<ISO date>",
-  "matches": [{
-    "id": "<provider-match-id>",
-    "name": "India vs Australia",
-    "teams": ["India", "Australia"],
-    "status": "Match in progress",
-    "isLive": true,
-    "score": [{"inning":"India Inning 1","runs":142,"wickets":3,"overs":16.2}]
-  }]
-}
-```
-
-Without a key it returns `{"configured":false,"source":"CricketData.org","date":"<India date>","matches":[]}`. A temporary current-score provider failure returns `503`; if only the schedule lookup fails, the response includes a `warning` and any available current matches. Current-score requests are cached for five minutes and schedule pages for six hours to respect provider quotas. Provider plan and coverage determine which fixtures and scores are available; this endpoint does not provide ball-by-ball events.
-
-### Provider match centre
-
-`GET /api/matches/provider/:id`
-
-Use the provider match ID returned by `/api/matches/today`. If a fixture has rolled off today's list, the API resolves the ID through CricketData.org's `match_info` endpoint. Previously opened matches remain accessible when provider data is unavailable, but that fallback is explicitly marked `dataFresh: false` and does not show a stale score as current.
-
-The response contains the provider's match summary and, when that match is marked `fantasyEnabled` and the API plan permits it, a detailed scorecard:
-
-```json
-{
-  "id": "<provider-match-id>",
-  "name": "India vs Australia",
-  "isLive": true,
-  "score": [{"inning":"India Inning 1","runs":142,"wickets":3,"overs":16.2}],
-  "fantasyEnabled": true,
-  "scorecardAvailable": true,
-  "scorecard": [{"inning":"India Inning 1","batting":[],"bowling":[]}],
-  "predictionAvailable": false
-}
-```
-
-Detailed scorecards depend on CricketData.org match coverage and plan access. When unavailable, `scorecardAvailable` is `false` and `scorecardMessage` explains the limitation; provider-reported summary scores remain available. Opening the provider match centre registers that provider ID for its own persisted chat room. It never creates simulated balls. Scored predictions remain disabled until verified provider ball-by-ball data is available.
-
-### Previous provider results
-
-`GET /api/matches/provider/previous`
-
-Returns the 20 most recently saved provider matches with a completed result. Each item includes its saved provider summary and scorecard when available. Opening a result refreshes it from the provider by match ID; saved details remain available if the provider cannot be reached.
-
-### Match detail
-
-`GET /api/matches/:id`
-
-Supporting route used by the current match UI. Returns match fields plus `score` (runs, wickets, legalBalls, extras, overs, runRate) and up to 12 `recentBalls`.
-
-### Balls since sequence
-
-`GET /api/matches/:id/balls?since=:seq`
-
-`since` is an exclusive, non-negative integer cursor. Returns ascending sequence order:
-
-```json
-{"balls":[{"matchId":"demo","innings":1,"seq":1,"over":1,"ball":1,"runs":4,"extras":0,"extraType":"none","wicket":false,"legal":true,"commentary":"4 runs from the delivery."}]}
-```
-
-At most 1,000 records are returned per request. For additional pages, pass the last returned `seq` as the next `since` value. `since` defaults to `0`.
+Ball records include the match `cycle`, innings, globally increasing `seq`, over/delivery number, runs, extras and type, legality, wicket and type, strike-rotation flag, batter/non-striker/bowler, and commentary when available.
 
 ## Predictions and leaderboard
 
-### Submit a prediction
+### `POST /api/matches/:id/predictions` — bearer token required
 
-`POST /api/matches/:id/predictions` (bearer token required)
+Request: `{ "cycle": 1, "innings": 1, "over": 1, "bucket": "0-5" }`
 
-```json
-{"innings":1,"over":1,"bucket":"0-5"}
-```
+`cycle` is optional and defaults to the current cycle. Buckets are `0-5`, `6-10`, and `11+`. One prediction per user, match, cycle, innings, and over is allowed. Only the upcoming over of the current live innings is open. Responses include `201` on acceptance, `409` for a duplicate, and `423` when the prediction window is unavailable or locked.
 
-Allowed buckets: `0-5`, `6-10`, and `11+`. Response (`201`):
+### `GET /api/matches/:id/predictions/me` — bearer token required
 
-```json
-{"innings":1,"over":1,"bucket":"0-5"}
-```
+Returns the current window `{ cycle, innings, over, locked, prediction }`; prediction is null when the user has not submitted one or the match is not live.
 
-The authenticated user may submit once for the upcoming over. Duplicate prediction returns `409`; closed or locked over returns `423`.
-For provider matches, this endpoint returns `423` until verified provider ball-by-ball data is available; it never scores predictions from simulated balls.
+### `GET /api/matches/:id/leaderboard`
 
-### Leaderboard
+Returns up to 50 users ranked by points for the current match cycle.
 
-`GET /api/matches/:id/leaderboard`
+## Chat and match Q&A
 
-Returns up to 50 rows sorted by points:
+### `GET /api/matches/:id/chat`
 
-```json
-[{"name":"Fan Name","points":10}]
-```
+Returns the latest 50 persisted chat messages in chronological order.
 
-## Chat and Ask the Match
+### `POST /api/matches/:id/chat` — bearer token required
 
-### Post chat message
+Request: `{ "text": "Good over!" }`. Text must be 1–500 characters. A user is limited to five messages per ten seconds per backend process. Moderation rejects disallowed text with `422`; configured moderation-service failures return `503`. Accepted messages are persisted and broadcast as a `chat` event.
 
-`POST /api/matches/:id/chat` (bearer token required)
+### `POST /api/matches/:id/ask`
 
-```json
-{"text":"What a delivery!"}
-```
+Request: `{ "question": "Who is the top scorer?" }`
 
-Response (`201`):
+Returns `{ "answer": "..." }`. Supported answers are computed from the current innings' stored deliveries, including score, delivery counts, top scorer, named batter figures, and named bowler figures. Unsupported questions are not guessed. Optional AI can select only the grounded answer generated by the backend.
 
-```json
-{"id":"<message-id>","text":"What a delivery!","name":"Fan Name","timestamp":"<ISO date>"}
-```
+## Simulator control
 
-The per-user rate limit is five messages per ten seconds. Obvious abusive content is rejected with `422`; an unavailable configured AI moderation provider returns `503`. Approved messages are persisted and emitted to the match room as a `chat` event.
+### `POST /api/matches/:id/simulate` — admin bearer token required
 
-### Recent chat history
+Triggers a demo delivery. The simulator rejects IDs other than `demo`; unauthorized users receive `401` or `403`.
 
-`GET /api/matches/:id/chat`
+## Native WebSocket
 
-Returns up to 50 most recent persisted messages in chronological order:
-
-```json
-[{"id":"<message-id>","text":"What a delivery!","name":"Fan Name","timestamp":"<ISO date>"}]
-```
-
-The same endpoint serves demo and provider match rooms. Posting still requires a bearer token.
-
-### Ask the Match
-
-`POST /api/matches/:id/ask`
-
-```json
-{"question":"What is the current score?"}
-```
-
-Response (`200`):
-
-```json
-{"answer":"The current score is 0/0 in 0.0 overs."}
-```
-
-Answers are computed from stored match deliveries. If AI is configured, it may select only from exact answers derived from those records; arbitrary model output is discarded. Unsupported questions receive a refusal in the `answer` field.
-
-## Simulator
-
-`POST /api/matches/:id/simulate` (admin bearer token required)
-
-The only supported simulator match ID is `demo`. Response:
-
-```json
-{"status":"simulation triggered"}
-```
-
-The automatic simulator also generates and persists a ball every three seconds while the backend is running.
-
-## WebSocket
-
-Connect to:
+Connect using the browser's native `WebSocket` API:
 
 ```text
 ws://localhost:5000/ws?matchId=demo&since=0
 ```
 
-`matchId` selects the match; `since` is the last sequence received by the client. The server replays persisted missed deliveries in order before delivering queued live balls.
+Use `wss://` behind TLS. `matchId` is required; `since` is a non-negative sequence cursor and defaults to `0`. On connection, the server first replays persisted ball events with `seq > since`, in ascending order, then continues with live events. The application message format is raw JSON (not Socket.IO packets):
 
-Events:
+```json
+{ "type": "ball", "seq": 1, "ball": { "matchId": "demo", "cycle": 1, "innings": 1 } }
+{ "type": "commentary", "seq": 1, "commentary": "..." }
+{ "type": "match", "match": { "matchId": "demo" } }
+{ "type": "chat", "id": "...", "text": "...", "name": "...", "timestamp": "..." }
+{ "type": "leaderboard", "leaderboard": [] }
+{ "type": "error", "message": "..." }
+```
 
-- `ball`: `{ "type":"ball", "seq":1, "ball":{...persisted ball...} }`
-- `commentary`: `{ "seq":1, "commentary":"..." }`
-- `chat`: `{ "id":"<message-id>", "text":"...", "name":"...", "timestamp":"..." }`
-- `leaderboard`: array of `{ "name":"...", "points":0 }` rows, emitted after a completed over is scored.
-- `recovery_error`: `{ "message":"..." }` if missed-ball recovery cannot complete.
+Only ball events are persisted/replayed. Clients should track the largest contiguous `seq`, reconnect with that cursor, and use the REST balls endpoint if they detect a gap. Invalid connection parameters produce an error message and policy close. Cross-origin browser upgrades are checked against `CORS_ORIGIN`.
 
-## Error responses
+## Errors
 
-Errors use a JSON `{ "message":"..." }` body. Common statuses: `400` invalid input, `401` missing/invalid bearer token, `403` insufficient role, `404` unknown match, `409` duplicate signup/prediction, `422` moderated chat rejection, `423` locked prediction, `429` chat rate limit, and `503` provider or moderation service unavailable.
+Errors use `{ "message": "..." }`. Common statuses: `400` invalid input, `401` missing/invalid token, `403` insufficient role, `404` unknown match, `409` conflict/duplicate, `422` moderation rejection, `423` locked prediction, `429` chat rate limit, and `503` unavailable moderation service.
