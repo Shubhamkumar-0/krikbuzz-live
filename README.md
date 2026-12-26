@@ -271,24 +271,29 @@ The existing suite was verified with 26 passing tests.
 
 ## Deployment
 
-The application uses:
+The frontend and backend are deployed separately on Render, backed by **MongoDB Atlas**.
 
-- **Frontend:** Render Static Site
-- **Backend:** Render Web Service
-- **Database:** MongoDB Atlas
-- **Local fallback:** MongoDB or a MongoDB connection URL
+**Backend — Render Web Service**
 
-The backend is a single Render web service that serves the API and native WebSocket. The frontend is built by Vite and hosted as static files.
+- Build Command: `npm ci`
+- Start Command: `npm run start --workspace backend`
+- Health Check Path: `/api/health`
+- Serves the REST API and native WebSocket
 
-The [render.yaml](./render.yaml) file contains the Render build and start commands:
+**Frontend — Render Static Site**
 
-```yaml
-buildCommand: npm install && npm run build
-startCommand: npm start
-healthCheckPath: /api/health
-```
+- Build Command: `npm ci --include=dev && npm run build`
+- Publish Directory: `frontend/dist`
+- Rewrite Rule: `/*` → `/index.html` (Rewrite)
 
-Before deployment, set `MONGODB_URI`, `JWT_SECRET`, `NODE_ENV`, `CORS_ORIGIN`, and `VITE_API_URL` in the hosting platform. Add AI variables only if you want optional AI features.
+**Database — MongoDB Atlas**
+
+The existing [render.yaml](./render.yaml) defines only a backend web service, not the separate frontend static site.
+
+Set environment variables on the matching service:
+
+- **Backend:** `MONGODB_URI`, `JWT_SECRET`, `NODE_ENV`, `CORS_ORIGIN`, and optionally `PREDICTION_WINDOW_MS` (defaults to `15000`). Add `AI_PROVIDER`, `AI_API_KEY`, and `AI_MODEL` only if you want optional AI features.
+- **Frontend:** `VITE_API_URL` (set to the backend URL).
 
 > The Render free backend may sleep when inactive. It can take extra time to respond after the first request following inactivity.
 
